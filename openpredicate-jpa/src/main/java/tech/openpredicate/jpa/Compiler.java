@@ -383,6 +383,7 @@ final class Compiler {
                     "Whether an embeddable or an association is null cannot be answered here.", at(path));
         }
         Doc doc = (Doc) v;
+        // jsonb_typeof of a missing member is NULL already; the CASE says so rather than relying on it.
         Sql test = isNull ? doc.isNull() : Sql.of("(NOT ", doc.isNull(), ")");
         return Clause.of(doc.canBeAbsent ? Sql.of("(CASE WHEN ", doc.missing(), " THEN NULL ELSE ", test, " END)") : test);
     }

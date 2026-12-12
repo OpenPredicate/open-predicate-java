@@ -91,6 +91,8 @@ class TypedTest {
                 Arguments.of("{\"age\": {\"$gte\": 5.5}}", List.of("t2")),
                 Arguments.of("{\"age\": {\"$lt\": 5.5}}", List.of("t1")),
                 Arguments.of("{\"age\": {\"$lte\": 5.0}}", List.of("t1")),
+                Arguments.of("{\"age\": {\"$gt\": 4.5}}", List.of("t1", "t2")),
+                Arguments.of("{\"age\": {\"$lte\": 6.5}}", List.of("t1")),
                 Arguments.of("{\"age\": 5.0}", List.of("t1")),
                 Arguments.of("{\"age\": 5.5}", List.of()),
                 Arguments.of("{\"$not\": {\"age\": 5.5}}", List.of("t1", "t2")), // never equal: FALSE, but UNKNOWN for t3
@@ -197,6 +199,20 @@ class TypedTest {
         Problem problem = problem(filter);
         assertEquals(condition, problem.condition(), problem.detail());
         assertEquals(pointer, problem.pointer());
+    }
+
+    /** An enum's names compare by code point: U+FB00 is before U+1D538, though not by UTF-16 unit. */
+    @Test
+    void anEnumOrdersByCodePoint() {
+        Postgres.transaction(em -> {
+            em.persist(new Glyph("g1", Glyph.Letter.\uFB00));
+            em.persist(new Glyph("g2", Glyph.Letter.\uD835\uDD38));
+        });
+        JpaBinding<Glyph> glyphs = JpaBinding.builder(Glyph.class).field("letter").build();
+        assertEquals(List.of("g1"), Postgres.ids(Glyph.class,
+                OpenPredicateSpecifications.compile(Spec.parse("{\"letter\": {\"$lt\": \"\uD835\uDD38\"}}"), glyphs), null));
+        assertEquals(List.of("g2"), Postgres.ids(Glyph.class,
+                OpenPredicateSpecifications.compile(Spec.parse("{\"letter\": {\"$gt\": \"\uFB00\"}}"), glyphs), null));
     }
 
     @Test

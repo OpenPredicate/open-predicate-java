@@ -31,7 +31,7 @@ final class Postgres {
         if (factory == null) {
             CONTAINER.start();
             factory = new HibernatePersistenceConfiguration("openpredicate-test")
-                    .managedClasses(DocRecord.class, HybridRecord.class, TypedRecord.class, Pet.class, Pet.Vaccination.class, Owner.class)
+                    .managedClasses(DocRecord.class, HybridRecord.class, TypedRecord.class, Pet.class, Pet.Vaccination.class, Owner.class, Glyph.class)
                     .jdbcUrl(CONTAINER.getJdbcUrl())
                     .jdbcCredentials(CONTAINER.getUsername(), CONTAINER.getPassword())
                     .schemaToolingAction(Action.CREATE_DROP)

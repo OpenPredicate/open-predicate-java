@@ -71,12 +71,17 @@ class DocumentTest {
     static JpaBinding<HybridRecord> hybrid;
     static JpaBinding<DocRecord> escapes;
     static JpaBinding<DocRecord> structured;
+    static JpaBinding<DocRecord> unicode;
+    static JpaBinding<HybridRecord> unicodeHybrid;
 
     @BeforeAll
     static void load() {
         Records.load("records", RECORDS, true, false);
         Records.load("escapes", ESCAPES, false, false);
         Records.load("structured", STRUCTURED, false, false);
+        Records.load("unicode", UNICODE, true, false);
+        unicode = binding(UNICODE);
+        unicodeHybrid = JpaBinding.builder(HybridRecord.class).fields("name").document("doc").build();
         records = binding(RECORDS);
         hybrid = JpaBinding.builder(HybridRecord.class).fields(Records.keyPaths(RECORDS).toArray(String[]::new)).document("doc").build();
         escapes = binding(ESCAPES);
@@ -127,7 +132,14 @@ class DocumentTest {
                 Arguments.of("{\"pair\": {\"$size\": 2}}", List.of("r1")),
                 // §4.6: $unknownAs resolves the constraint after its $not, and is scoped per element.
                 Arguments.of("{\"tags\": {\"$every\": {\"$ne\": \"x\"}, \"$unknownAs\": true}}", List.of("r1", "r2", "r3")),
-                Arguments.of("{\"items\": {\"$every\": {\"qty\": {\"$gt\": 0, \"$unknownAs\": true}}}}", List.of("r1", "r2", "r3", "r4")));
+                Arguments.of("{\"items\": {\"$every\": {\"qty\": {\"$gt\": 0, \"$unknownAs\": true}}}}", List.of("r1", "r2", "r3", "r4")),
+                Arguments.of("{\"tags\": {\"$every\": {\"$ne\": \"x\"}, \"$unknownAs\": false}}", List.of("r1", "r2")),
+                // §4.2: $eq null is UNKNOWN for an absent path, so neither it nor its negation selects r3.
+                Arguments.of("{\"tags\": {\"$ne\": null}}", List.of("r1", "r2", "r4")),
+                Arguments.of("{\"$not\": {\"tags\": null}}", List.of("r1", "r2", "r4")),
+                // §5.3: bounds of different types are UNKNOWN, even where one bound alone would decide.
+                Arguments.of("{\"name\": {\"$nbetween\": [\"b\", 1]}}", List.of()),
+                Arguments.of("{\"name\": {\"$between\": [\"b\", 1], \"$unknownAs\": true}}", List.of("r1", "r2", "r3", "r4")));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -141,6 +153,32 @@ class DocumentTest {
         assertEquals(List.of("r3"), Postgres.ids(HybridRecord.class,
                 OpenPredicateSpecifications.compile(Spec.parse("{\"status\": {\"$lt\": \"x\"}}"), hybrid), "records"));
         assertEquals("status", hybrid.attributePath("status").orElseThrow());
+    }
+
+    /** Characters outside the Basic Multilingual Plane: a character is a code point, not a UTF-16 unit. */
+    static final JsonNode UNICODE = Spec.parse("""
+            [{"id": "u1", "name": "xa\uD83D\uDE00"}, {"id": "u2", "name": "\uD83D\uDE00"}, {"id": "u3", "name": "\uFB00"}]""");
+
+    static Stream<Arguments> unicode() {
+        return Stream.of(
+                Arguments.of("{\"name\": {\"$endsWith\": \"a\uD83D\uDE00\"}}", List.of("u1")),
+                Arguments.of("{\"name\": {\"$like\": \"_\"}}", List.of("u2", "u3")),
+                Arguments.of("{\"name\": {\"$like\": \"__\"}}", List.of()),
+                // U+FB00 is before U+1F600 by code point, after it by UTF-16 unit.
+                Arguments.of("{\"name\": {\"$lt\": \"\uD83D\uDE00\"}}", List.of("u1", "u3")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("unicode")
+    void unicodeInTheDocument(String filter, List<String> ids) {
+        assertEquals(ids, search(unicode, "unicode", filter));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("unicode")
+    void unicodeInATypedColumn(String filter, List<String> ids) {
+        assertEquals("name", unicodeHybrid.attributePath("name").orElseThrow());
+        assertEquals(ids, Postgres.ids(HybridRecord.class, OpenPredicateSpecifications.compile(Spec.parse(filter), unicodeHybrid), "unicode"));
     }
 
     static Stream<Arguments> escaped() {
