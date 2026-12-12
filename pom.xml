@@ -25,6 +25,8 @@
   <modules>
     <module>openpredicate-core</module>
     <module>openpredicate-jpa</module>
+    <module>openpredicate-spring-boot-autoconfigure</module>
+    <module>openpredicate-spring-boot-starter</module>
   </modules>
 
   <properties>
@@ -53,6 +55,11 @@
       <dependency>
         <groupId>tech.openpredicate</groupId>
         <artifactId>openpredicate-core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>tech.openpredicate</groupId>
+        <artifactId>openpredicate-jpa</artifactId>
         <version>${project.version}</version>
       </dependency>
     </dependencies>

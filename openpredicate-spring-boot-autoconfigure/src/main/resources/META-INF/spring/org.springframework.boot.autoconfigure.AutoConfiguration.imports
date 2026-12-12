@@ -1,0 +1,2 @@
+tech.openpredicate.spring.boot.OpenPredicateAutoConfiguration
+tech.openpredicate.spring.boot.web.OpenPredicateWebMvcAutoConfiguration
