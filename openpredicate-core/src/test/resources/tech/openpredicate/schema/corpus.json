@@ -1,0 +1,360 @@
+{
+  "$comment": "Resource schemas for DifferentialTest. The first four are tests/generator.test.mjs's own; the rest reach the branches it does not. pet.schema.json is read from the specification checkout.",
+  "resources": {
+    "recursive": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://example.com/node.json",
+      "title": "Node",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "parent": { "$ref": "#" },
+        "children": { "type": "array", "items": { "$ref": "#" } }
+      }
+    },
+    "composed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "Composed",
+      "$defs": { "Timestamps": { "type": "object", "properties": { "createdAt": { "type": "string", "format": "date-time" } } } },
+      "allOf": [{ "$ref": "#/$defs/Timestamps" }],
+      "type": "object",
+      "properties": { "name": { "type": "string" } }
+    },
+    "loose": {
+      "title": "Loose",
+      "type": "object",
+      "properties": { "known": { "type": "string" }, "anything": { "description": "no type here" } }
+    },
+    "kitchen": {
+      "$id": "https://example.com/kitchen.json",
+      "title": "Kitchen sink",
+      "type": "object",
+      "required": ["id", "level", "flag", "nested", "ghost", 7],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1, "exclusiveMaximum": 1e21, "multipleOf": 1 },
+        "level": { "type": "string", "enum": ["low", "mid", "high", null] },
+        "levelNullable": { "type": ["string", "null"], "enum": ["low", "mid"] },
+        "state": {
+          "type": ["string", "null"],
+          "description": "Union of consts with prose.",
+          "anyOf": [{ "const": "on", "description": "Running." }, { "const": "off" }]
+        },
+        "plainUnion": { "oneOf": [{ "const": 1 }, { "const": 2.5 }, { "const": "three" }] },
+        "fixed": { "const": "only" },
+        "fixedNull": { "const": null },
+        "ratio": { "type": "number", "minimum": 0.1, "maximum": 1e-7, "exclusiveMinimum": -0.0, "description": "Floats: 0.1, 1e-7, -0." },
+        "big": { "type": "number", "maximum": 123456789012345678901234567890, "minimum": 1.5e300 },
+        "either": { "type": ["string", "number"] },
+        "shape": { "type": ["string", "object"] },
+        "flag": { "type": "boolean" },
+        "maybeFlag": { "type": ["boolean", "null"] },
+        "at": { "type": "string", "format": "time" },
+        "when": { "type": ["string", "null"], "format": "date-time" },
+        "email": { "type": "string", "format": "email", "pattern": "^[^@]+@example\\.com$" },
+        "site": { "type": "string", "format": "uri" },
+        "rx": { "type": "string", "format": "regex", "minLength": 0 },
+        "labels": { "type": "array", "items": { "enum": ["a", "b", 3, null] } },
+        "matrix": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } },
+        "bag": { "type": "array" },
+        "anyItems": { "type": "array", "items": true },
+        "noItems": { "type": ["array", "null"], "items": false },
+        "points": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "required": ["x"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": ["number", "null"] },
+              "tags": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+              "sub": { "type": "array", "items": { "type": "object", "properties": { "deep": { "type": "string" } } } }
+            }
+          }
+        },
+        "nested": {
+          "type": "object",
+          "required": ["a"],
+          "properties": {
+            "a": {
+              "type": "object",
+              "required": ["b"],
+              "properties": {
+                "b": {
+                  "type": "object",
+                  "properties": { "c": { "type": "object", "properties": { "d": { "type": "string" } } }, "leaf": { "type": "integer" } }
+                }
+              }
+            }
+          }
+        },
+        "maybeObject": { "type": ["object", "null"], "properties": { "inner": { "type": "string" } } },
+        "inferredObject": { "properties": { "k": { "type": "string" } } },
+        "inferredArray": { "items": { "type": "string" } },
+        "inferredEnum": { "enum": [1, 2, 3] },
+        "inferredMixed": { "enum": ["x", 1, true, null, [1], { "a": 1 }] },
+        "hidden": { "type": "string", "x-open-predicate": false },
+        "hidden2": { "type": "string", "x-open-predicate": { "queryable": false } },
+        "chosen": { "type": "string", "x-open-predicate": { "operators": ["$eq", "$eq", "$regex", "$like", "$bogus", 5, "$size", "$some", "$hasAll"] } },
+        "onlyNot": { "type": "string", "x-open-predicate": { "operators": ["$not"] } },
+        "noOps": { "type": "string", "x-open-predicate": { "operators": [] } },
+        "logical": { "type": "integer", "x-open-predicate": { "operators": ["$and", "$exists", "$type"] } },
+        "objectOps": { "type": "object", "properties": { "p": { "type": "string" } }, "x-open-predicate": { "operators": ["$eq", "$in", "$gt"] } },
+        "arrayOps": { "type": "array", "items": { "type": "object", "properties": { "q": { "type": "string" } } }, "x-open-predicate": { "operators": ["$eq", "$hasAll", "$some"] } },
+        "untypedOps": { "x-open-predicate": { "operators": ["$eq"] } },
+        "a.b": { "type": "string" },
+        "a[0]": { "type": "string" },
+        "back\\slash": { "type": "string" },
+        "$dollar": { "type": "string" },
+        "$$double": { "type": "string" },
+        "a-b": { "type": "string" },
+        "a_b": { "type": "string" },
+        "a b": { "type": "string" },
+        "10": { "type": "string" },
+        "2": { "type": "integer" },
+        "007": { "type": "integer" },
+        "__proto__": { "type": "string" },
+        "constructor": { "type": "string" },
+        "naïve": { "type": "string", "description": "Unicode: naïve 日本 😀, controls \u0001 \u001f, separators    , quotes \" and \\." },
+        "日本": { "type": "string" },
+        "___": { "type": "string" },
+        "nullDescription": { "type": "string", "description": null, "format": null },
+        "emptyDescription": { "type": "string", "description": "" },
+        "numericDescription": { "type": "string", "description": 42 },
+        "emptyUnion": { "type": "string", "anyOf": [] },
+        "emptyOneOf": { "type": "string", "oneOf": null, "anyOf": [{ "const": "x" }] }
+      }
+    },
+    "refs": {
+      "title": "Refs",
+      "$defs": {
+        "Id": { "$ref": "#/$defs/Uuid" },
+        "Uuid": { "type": "string", "format": "uuid", "description": "An id." },
+        "Owner": {
+          "type": "object",
+          "required": ["name"],
+          "properties": { "name": { "type": "string" }, "pet": { "$ref": "#/$defs/Pet" } }
+        },
+        "Pet": {
+          "type": "object",
+          "properties": { "owner": { "$ref": "#/$defs/Owner" }, "kind": { "$ref": "#/$defs/Kind" } }
+        },
+        "Kind": { "type": "string", "enum": ["cat", "dog"] },
+        "Base": { "type": "object", "required": ["base"], "properties": { "base": { "type": "string" }, "shared": { "type": "integer" } } },
+        "Mid": { "allOf": [{ "$ref": "#/$defs/Base" }, { "required": ["mid"], "properties": { "mid": { "type": "boolean" }, "shared": { "type": "string" } } }] },
+        "a/b": { "type": "string", "description": "Reached through ~1." },
+        "c~d": { "type": "integer", "description": "Reached through ~0." },
+        "e%f": { "type": "number", "description": "Reached through %25." },
+        "Nothing": null
+      },
+      "type": "object",
+      "required": ["id", "mid"],
+      "allOf": [{ "$ref": "#/$defs/Mid" }, { "properties": { "extra": { "type": "string" } } }],
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "owner": { "$ref": "#/$defs/Owner" },
+        "pets": { "type": "array", "items": { "$ref": "#/$defs/Pet" } },
+        "slashed": { "$ref": "#/$defs/a~1b" },
+        "tilded": { "$ref": "#/$defs/c~0d" },
+        "percent": { "$ref": "#/$defs/e%25f" },
+        "kinds": { "type": "array", "items": { "$ref": "#/$defs/Kind" } },
+        "composite": { "allOf": [{ "type": "string" }, { "minLength": 2 }, { "description": "From allOf." }] },
+        "composedEnum": { "allOf": [{ "$ref": "#/$defs/Kind" }], "description": "Kind, by composition." },
+        "toNull": { "$ref": "#/$defs/Nothing" },
+        "self": { "$ref": "#/properties/self" }
+      }
+    },
+    "openapi": {
+      "openapi": "3.1.0",
+      "components": {
+        "schemas": {
+          "Order": {
+            "title": "Order",
+            "type": "object",
+            "required": ["id", "lines"],
+            "properties": {
+              "id": { "type": "string", "format": "uuid" },
+              "placed": { "type": "string", "format": "date" },
+              "customer": { "$ref": "#/components/schemas/Customer" },
+              "lines": { "type": "array", "items": { "$ref": "#/components/schemas/Line" } }
+            }
+          },
+          "Customer": { "type": "object", "properties": { "email": { "type": "string", "format": "email" }, "vip": { "type": "boolean" } } },
+          "Line": { "type": "object", "required": ["sku"], "properties": { "sku": { "type": "string" }, "qty": { "type": "integer", "minimum": 1 } } }
+        }
+      }
+    },
+    "untitled": {
+      "type": "object",
+      "properties": { "x": { "type": "string" } }
+    },
+    "oddTitle": {
+      "title": [1, null, "two", [3, 4]],
+      "$id": 12.5,
+      "type": "object",
+      "properties": { "x": { "type": "number" } }
+    },
+    "empty": { "title": "Empty", "type": "object", "properties": {} },
+    "nothingEmittable": {
+      "title": "Nothing",
+      "type": "object",
+      "properties": { "a": { "type": "string", "x-open-predicate": { "operators": [] } } }
+    },
+    "emptyElements": {
+      "title": "Empty elements",
+      "type": "object",
+      "properties": {
+        "rows": { "type": "array", "items": { "type": "object", "properties": {} } },
+        "cells": { "type": "array", "items": { "type": "object", "properties": { "hidden": { "type": "string", "x-open-predicate": false } } } },
+        "name": { "type": "string" }
+      }
+    },
+    "deepArrays": {
+      "title": "Deep",
+      "type": "object",
+      "properties": {
+        "l1": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "l2": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": { "type": "string" },
+                    "l3": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "l4": { "type": "array", "items": { "type": "object", "properties": { "v": { "type": "integer" } } } } } } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "o1": { "type": "object", "properties": { "o2": { "type": "object", "properties": { "o3": { "type": "object", "properties": { "o4": { "type": "object", "properties": { "v": { "type": "string" } } } } } } } } }
+      }
+    },
+    "nameClash": {
+      "title": "Clash",
+      "type": "object",
+      "properties": {
+        "a-b": { "type": "string" },
+        "a_b": { "type": "string" },
+        "a.b": { "type": "string" },
+        "a": { "type": "object", "properties": { "b": { "type": "string" } } },
+        "Filter_depth_2": { "type": "string" },
+        "Size": { "type": "array", "items": { "type": "string" } },
+        "list": { "type": "array", "items": { "type": "object", "properties": { "x": { "type": "string" } } } },
+        "list_elem": { "type": "array", "items": { "type": "string" } },
+        "F_list_elem": { "type": "string" },
+        "": { "type": "string" },
+        "!!!": { "type": "string" }
+      }
+    },
+    "requiredString": {
+      "title": "Required as a string",
+      "type": "object",
+      "required": "ab",
+      "properties": { "a": { "type": "string" }, "b": { "type": "string" }, "ab": { "type": "string" } }
+    },
+    "badRef": { "title": "Bad", "type": "object", "properties": { "x": { "$ref": "https://example.com/other.json" } } },
+    "danglingRef": { "title": "Dangling", "type": "object", "properties": { "x": { "$ref": "#/$defs/Missing" } } },
+    "malformedRef": { "title": "Malformed", "type": "object", "properties": { "x": { "$ref": "#/%E0%A4%A" } } },
+    "longChain": {
+      "title": "Long chain",
+      "$defs": { "R0": { "$ref": "#/$defs/R1" }, "R1": { "$ref": "#/$defs/R2" }, "R2": { "$ref": "#/$defs/R3" }, "R3": { "$ref": "#/$defs/R4" }, "R4": { "$ref": "#/$defs/R5" }, "R5": { "$ref": "#/$defs/R6" }, "R6": { "$ref": "#/$defs/R7" }, "R7": { "$ref": "#/$defs/R8" }, "R8": { "$ref": "#/$defs/R9" }, "R9": { "$ref": "#/$defs/R10" }, "R10": { "$ref": "#/$defs/R11" }, "R11": { "$ref": "#/$defs/R12" }, "R12": { "$ref": "#/$defs/R13" }, "R13": { "$ref": "#/$defs/R14" }, "R14": { "$ref": "#/$defs/R15" }, "R15": { "$ref": "#/$defs/R16" }, "R16": { "$ref": "#/$defs/R17" }, "R17": { "$ref": "#/$defs/R18" }, "R18": { "$ref": "#/$defs/R19" }, "R19": { "$ref": "#/$defs/R20" }, "R20": { "$ref": "#/$defs/R21" }, "R21": { "$ref": "#/$defs/R22" }, "R22": { "$ref": "#/$defs/R23" }, "R23": { "$ref": "#/$defs/R24" }, "R24": { "$ref": "#/$defs/R25" }, "R25": { "$ref": "#/$defs/R26" }, "R26": { "$ref": "#/$defs/R27" }, "R27": { "$ref": "#/$defs/R28" }, "R28": { "$ref": "#/$defs/R29" }, "R29": { "$ref": "#/$defs/R30" }, "R30": { "$ref": "#/$defs/R31" }, "R31": { "$ref": "#/$defs/R32" }, "R32": { "$ref": "#/$defs/R33" }, "R33": { "$ref": "#/$defs/R34" }, "R34": { "$ref": "#/$defs/R35" }, "R35": { "$ref": "#/$defs/R36" }, "R36": { "$ref": "#/$defs/R37" }, "R37": { "$ref": "#/$defs/R38" }, "R38": { "$ref": "#/$defs/R39" }, "R39": { "$ref": "#/$defs/R40" }, "R40": { "type": "string" }, "S0": { "$ref": "#/$defs/R8" } },
+      "type": "object",
+      "properties": { "far": { "$ref": "#/$defs/R0" } }
+    },
+    "nearChain": {
+      "title": "Near chain",
+      "$defs": { "R0": { "$ref": "#/$defs/R1" }, "R1": { "$ref": "#/$defs/R2" }, "R2": { "$ref": "#/$defs/R3" }, "R3": { "$ref": "#/$defs/R4" }, "R4": { "$ref": "#/$defs/R5" }, "R5": { "$ref": "#/$defs/R6" }, "R6": { "$ref": "#/$defs/R7" }, "R7": { "$ref": "#/$defs/R8" }, "R8": { "$ref": "#/$defs/R9" }, "R9": { "$ref": "#/$defs/R10" }, "R10": { "$ref": "#/$defs/R11" }, "R11": { "$ref": "#/$defs/R12" }, "R12": { "$ref": "#/$defs/R13" }, "R13": { "$ref": "#/$defs/R14" }, "R14": { "$ref": "#/$defs/R15" }, "R15": { "$ref": "#/$defs/R16" }, "R16": { "$ref": "#/$defs/R17" }, "R17": { "$ref": "#/$defs/R18" }, "R18": { "$ref": "#/$defs/R19" }, "R19": { "$ref": "#/$defs/R20" }, "R20": { "$ref": "#/$defs/R21" }, "R21": { "$ref": "#/$defs/R22" }, "R22": { "$ref": "#/$defs/R23" }, "R23": { "$ref": "#/$defs/R24" }, "R24": { "$ref": "#/$defs/R25" }, "R25": { "$ref": "#/$defs/R26" }, "R26": { "$ref": "#/$defs/R27" }, "R27": { "$ref": "#/$defs/R28" }, "R28": { "$ref": "#/$defs/R29" }, "R29": { "$ref": "#/$defs/R30" }, "R30": { "$ref": "#/$defs/R31" }, "R31": { "$ref": "#/$defs/R32" }, "R32": { "$ref": "#/$defs/R33" }, "R33": { "$ref": "#/$defs/R34" }, "R34": { "$ref": "#/$defs/R35" }, "R35": { "$ref": "#/$defs/R36" }, "R36": { "$ref": "#/$defs/R37" }, "R37": { "$ref": "#/$defs/R38" }, "R38": { "$ref": "#/$defs/R39" }, "R39": { "$ref": "#/$defs/R40" }, "R40": { "type": "string" } },
+      "type": "object",
+      "properties": { "near": { "$ref": "#/$defs/R8" } }
+    },
+    "requiredBool": { "title": "Draft 3", "type": "object", "properties": { "x": { "type": "string", "required": true }, "o": { "type": "object", "required": true, "properties": { "y": { "type": "string" } } } } },
+    "inherited": {
+      "title": "Inherited members",
+      "type": "object",
+      "properties": {
+        "fn": { "$ref": "#/constructor" },
+        "proto": { "$ref": "#/__proto__" },
+        "length": { "$ref": "#/properties/list/enum/length" },
+        "list": { "type": "array", "items": { "$ref": "#/properties/list/toString" }, "enum": [["a"]] },
+        "plain": { "type": "string" }
+      }
+    },
+    "newline": {
+      "title": "Newlines",
+      "type": "object",
+      "properties": { "line\nbreak": { "type": "string" }, "linear": { "type": "string" }, "line\u2028sep": { "type": "integer" } }
+    },
+    "notAnObject": [1, 2, 3]
+  },
+  "options": {
+    "everywhere": [
+      {},
+      { "id": "https://api.example.com/schemas/x.filter.json" },
+      { "profiles": ["core"] },
+      { "profiles": ["core", "strings", "regex", "ranges", "types", "collections", "refs", "text"] },
+      { "maxDepth": 0 },
+      { "maxDepth": 1 },
+      { "maxDepth": 2 },
+      { "dropOperators": ["$contains", "$exists", "$regex"] },
+      { "shorthand": false },
+      { "maxFilterDepth": 1 },
+      { "maxFilterDepth": 2 },
+      { "maxFilterDepth": 3, "limits": { "maxDepth": 9 } },
+      { "descriptions": "all" },
+      { "descriptions": "none" },
+      { "descriptions": "" },
+      { "profiles": ["core", "strings", "ranges"], "dropOperators": ["$contains"] },
+      { "profiles": ["core", "regex"], "dropOperators": ["$regex"] },
+      { "operators": ["$eq", "$in", "$like", "$between", "$some", "$size"], "profiles": ["core", "strings"] },
+      { "dropOperators": ["$exists"] },
+      { "dropOperators": ["$not"], "maxFilterDepth": 2 },
+      { "operators": ["$not", "$eq"], "maxFilterDepth": 2 },
+      { "limits": { "maxClauses": 40 } },
+      { "exclude": ["*name*", "id", "a*"] },
+      { "exclude": ["line*", "*sep"] },
+      { "include": ["status", "shelter.city", "notAField", "constructor", "$and", "status"], "maxFilterDepth": 2 },
+      { "include": [] },
+      { "title": "Custom", "source": "somewhere/x.json", "profiles": ["core", "core", "text"] }
+    ],
+    "errors": [
+      { "profiles": ["core", "geo"] },
+      { "profiles": ["strings"] },
+      { "profiles": [] },
+      { "operators": ["$eq", "$matches"] },
+      { "dropOperators": ["$liek"] },
+      { "operators": [] },
+      { "operators": ["$field"], "profiles": ["core", "refs"] },
+      { "limits": { "maxNesting": 4 } },
+      { "limits": { "maxDepth": 0 } },
+      { "limits": { "maxDepth": 2.5 } },
+      { "limits": { "maxDepth": "3" } },
+      { "limits": { "constructor": 3 } },
+      { "maxFilterDepth": 0 },
+      { "descriptions": "verbose" },
+      { "pointer": "#/nope" },
+      { "pointer": "#/components/schemas/Order" },
+      { "pointer": "#/$defs/Owner" }
+    ],
+    "configs": [
+      { "id": "https://api.example.com/schemas/pet.filter.json", "profiles": ["core", "strings", "ranges", "collections"], "descriptions": "brief", "limits": { "maxDepth": 10, "maxClauses": 100, "maxSetLength": 1000 } },
+      { "resource": "pet.schema.json", "profiles": "core, strings ,,", "dropOperators": "$contains", "shorthand": false, "limits": { "maxDepth": 4 }, "out": "x.json", "capabilities": "y.json", "quiet": true },
+      { "profiles": ",", "include": "status,name", "exclude": "shelter*" },
+      { "maxFilterDepth": "2", "maxDepth": true },
+      { "maxFilterDepth": 2.0, "maxDepth": null },
+      { "maxDepth": "0x1" },
+      { "maxDepth": [2] },
+      { "shorthand": "no", "descriptions": null, "title": null },
+      { "limits": "ab" },
+      { "limits": 5 },
+      { "maxFilterDepth": null },
+      { "maxDepth": "deep" },
+      { "maxFilterDepth": 1.5 }
+    ]
+  }
+}

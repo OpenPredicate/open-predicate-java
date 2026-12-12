@@ -10,7 +10,7 @@ this library and SPEC.md disagree, SPEC.md is right, and the disagreement is a b
 
 | Module | What it is |
 | --- | --- |
-| `openpredicate-core` | Strict parsing (§2.3), two-stage validation with the §7 limits, and the five §8 problems. Jackson 3 and a JSON Schema validator; no framework. |
+| `openpredicate-core` | Strict parsing (§2.3), two-stage validation with the §7 limits, the five §8 problems, and the per-resource filter-schema generator. Jackson 3 and a JSON Schema validator; no framework. |
 
 ## Use
 
@@ -31,6 +31,23 @@ endpoint does not offer (`unsupported-operator`), a field it does not expose (`u
 a value outside a field's domain (`invalid-operand`) are told apart. Each `Problem` carries a JSON
 Pointer at the offending clause.
 
+## Generate a resource's filter schema
+
+`FilterSchemaGenerator` is a port of the specification's `tools/generate-filter-schema.mjs`: from a
+resource's JSON Schema it derives the filter schema `FilterValidator` takes, and its §2.2
+capability document. It produces what the Node generator produces, byte for byte through `toJson`.
+
+```java
+FilterSchemaOptions options = FilterSchemaOptions.builder()
+        .id("https://api.example.com/schemas/pet.filter.json")
+        .profiles("core", "strings", "ranges", "collections")
+        .dropOperators("$contains")
+        .build();                               // or FilterSchemaOptions.fromJson(config, configDirectory)
+FilterSchemaGenerator.Result result = FilterSchemaGenerator.generateFilterSchema(petSchema, options);
+result.warnings().forEach(log::warn);           // what the selection cost, as the CLI prints it
+String file = FilterSchemaGenerator.toJson(result.schema());
+```
+
 ## Development
 
 Java 17 or later. The tests read the specification's fixtures from a checkout of
@@ -41,3 +58,7 @@ Java 17 or later. The tests read the specification's fixtures from a checkout of
 git clone https://github.com/OpenPredicate/open-predicate ../open-predicate
 ./mvnw verify
 ```
+
+`DifferentialTest` runs that checkout's `tools/generate-filter-schema.mjs` under Node (20.10 or
+later, on the PATH or at `$NODE`) and compares its output with the port's over a corpus of about
+two thousand resource schemas and option sets. Without Node it is skipped locally; on CI it fails.
