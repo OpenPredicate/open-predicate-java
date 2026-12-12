@@ -13,6 +13,7 @@ this library and SPEC.md disagree, SPEC.md is right, and the disagreement is a b
 | `openpredicate-core` | Strict parsing (§2.3), two-stage validation with the §7 limits, the five §8 problems, and the per-resource filter-schema generator. Jackson 3 and a JSON Schema validator; no framework. |
 | `openpredicate-jpa` | Compiles a validated filter to a Spring Data JPA `Specification<T>`, over typed entity attributes and a PostgreSQL `jsonb` document. Hibernate ORM 7, PostgreSQL. |
 | `openpredicate-spring-boot-starter` | Spring Boot 4 auto-configuration: search resources from configuration or beans, an `@OpenPredicateFilter` argument resolver, §8 problems as `ProblemDetail`, and an opt-in search endpoint. |
+| `examples/spring-ai-mcp` | An example, never published: a Spring AI MCP server whose `search_pets` tool takes a filter, with the generated filter schema as its input schema and every rejection an `isError` result carrying the §8 problem. See [its README](examples/spring-ai-mcp/README.md). |
 
 ## Use
 
