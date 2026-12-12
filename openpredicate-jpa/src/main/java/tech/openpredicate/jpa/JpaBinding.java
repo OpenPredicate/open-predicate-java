@@ -1,0 +1,271 @@
+package tech.openpredicate.jpa;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * What a filter may name, and where each path is stored. Immutable and thread-safe.
+ *
+ * <pre>{@code
+ * JpaBinding<Pet> pets = JpaBinding.builder(Pet.class)
+ *         .fields("name", "status", "born", "tags", "shelter.*", "vaccinations.vaccine")
+ *         .field("$$rate", "rate")             // a filter path stored under another attribute name
+ *         .build();
+ * }</pre>
+ *
+ * <p>{@link #fields()} is the allowlist (§3.5), and it is required: an allowlist nobody configured
+ * is one that allows everything. An entry ending in {@code .*} exposes every path under it. A
+ * path inside a quantifier is named from the record, so {@code vaccinations.vaccine} for
+ * {@code {"vaccinations": {"$some": {"vaccine": "rabies"}}}}.
+ *
+ * <p>A path whose first key is a persistent attribute of the entity is a <b>typed</b> path: it
+ * goes through embeddables, associations to one entity and, with an index, lists with an
+ * {@code @OrderColumn}, and it ends at a basic attribute, an embeddable, an association or a
+ * collection ({@code @ElementCollection}, {@code @OneToMany}, {@code @ManyToMany}), which the
+ * collection operators quantify over. Every other path is read from the {@link
+ * Builder#document(String) document}, a {@code jsonb} attribute holding the record as JSON.
+ */
+public final class JpaBinding<T> {
+
+    private final Class<T> entityType;
+    private final Set<String> fields;
+    private final List<Mapping> mappings;
+    private final Map<String, String> attributePaths;
+    private final String document;
+    final Model.Managed managed;
+
+    /** A filter path stored under another attribute path. */
+    private record Mapping(List<String> filter, List<String> attribute) {}
+
+    /** Where a path is stored. */
+    sealed interface Location permits Attribute, Document, Nowhere {}
+
+    /** In typed attributes, at these attribute names and indexes. */
+    record Attribute(List<Object> segments) implements Location {}
+
+    /** In the document. */
+    record Document() implements Location {}
+
+    /** Nowhere this binding can read. */
+    record Nowhere() implements Location {}
+
+    private JpaBinding(Builder<T> builder) {
+        this.entityType = builder.entityType;
+        this.managed = Model.managed(entityType);
+        this.document = builder.document;
+        List<Mapping> mappings = new ArrayList<>();
+        for (Map.Entry<String, String> mapped : builder.mapped.entrySet()) {
+            List<Object> filter = Paths.parse(stripWildcard(mapped.getKey()));
+            List<Object> attribute = Paths.parse(stripWildcard(mapped.getValue()));
+            if (filter.size() != Paths.keys(filter).size() || attribute.size() != Paths.keys(attribute).size()) {
+                throw new IllegalArgumentException("a mapped path names keys only, not indexes: " + mapped);
+            }
+            mappings.add(new Mapping(Paths.keys(filter), Paths.keys(attribute)));
+        }
+        mappings.sort(Comparator.comparingInt((Mapping m) -> m.filter().size()).reversed());
+        this.mappings = List.copyOf(mappings);
+
+        if (document != null) {
+            if (managed.attribute(document) == null) {
+                throw new IllegalArgumentException(document + " is not a persistent attribute of " + entityType.getName());
+            }
+        }
+
+        Set<String> fields = new LinkedHashSet<>();
+        Map<String, String> attributePaths = new LinkedHashMap<>();
+        for (String entry : builder.fields) {
+            boolean wildcard = entry.endsWith(".*");
+            List<Object> segments = Paths.parse(stripWildcard(entry));
+            String form = Paths.keyForm(segments) + (wildcard ? ".*" : "");
+            fields.add(form);
+            Location location = locate(segments);
+            if (location instanceof Nowhere) {
+                throw new IllegalArgumentException("\"" + entry + "\" is not a persistent attribute of " + entityType.getName()
+                        + (document == null ? ", and the binding has no document to read it from" : ""));
+            }
+            if (builder.mapped.containsKey(entry) && !(location instanceof Attribute)) {
+                throw new IllegalArgumentException("\"" + entry + "\" is mapped to " + builder.mapped.get(entry)
+                        + ", which is not a persistent attribute of " + entityType.getName());
+            }
+            if (location instanceof Attribute attribute) {
+                Typed.Value value;
+                try {
+                    value = Typed.resolve(managed, null, attribute.segments(), entry, true);
+                } catch (Typed.Unresolved unresolved) {
+                    throw new IllegalArgumentException("\"" + entry + "\": " + unresolved.getMessage());
+                }
+                if (value instanceof Typed.Nothing) {
+                    throw new IllegalArgumentException("\"" + entry + "\" can never hold a value: it goes into a scalar, "
+                            + "or names a key of a collection outside a quantifier");
+                }
+                if (wildcard && value instanceof Typed.Basic) {
+                    throw new IllegalArgumentException("\"" + entry + "\" exposes the paths under a basic attribute");
+                }
+                if (!wildcard && value instanceof Typed.Basic && sortable(attribute.segments())) {
+                    attributePaths.put(form, String.join(".", Paths.keys(attribute.segments())));
+                }
+            }
+        }
+        if (fields.isEmpty()) {
+            throw new IllegalArgumentException("a binding needs at least one field: the allowlist is required (§3.5)");
+        }
+        this.fields = Collections.unmodifiableSet(fields);
+        this.attributePaths = Collections.unmodifiableMap(attributePaths);
+    }
+
+    public static <T> Builder<T> builder(Class<T> entityType) {
+        return new Builder<>(entityType);
+    }
+
+    public Class<T> entityType() {
+        return entityType;
+    }
+
+    /** The allowlist, as filter paths in §3.2 form; an entry ending in {@code .*} exposes a subtree. */
+    public Set<String> fields() {
+        return fields;
+    }
+
+    /** The {@code jsonb} attribute paths not stored in typed attributes are read from, if any. */
+    public Optional<String> document() {
+        return Optional.ofNullable(document);
+    }
+
+    /**
+     * The entity attribute path a filter path is stored at, for translating a sort order: the path
+     * itself for {@code field(path)}, the attribute for {@code field(path, attributePath)}. Empty
+     * for a path not listed on its own (one only reachable through a {@code .*} entry), one read
+     * from the document, and one that is not a single basic value: an embeddable, an association,
+     * a collection or a path through one.
+     */
+    public Optional<String> attributePath(String filterPath) {
+        try {
+            return Optional.ofNullable(attributePaths.get(Paths.keyForm(Paths.parse(filterPath))));
+        } catch (IllegalArgumentException notAPath) {
+            return Optional.empty();
+        }
+    }
+
+    /** Whether a filter may name the path {@code segments}, from the record (§3.5). */
+    boolean allows(List<Object> segments) {
+        String form = Paths.keyForm(segments);
+        if (fields.contains(form)) {
+            return true;
+        }
+        for (String entry : fields) {
+            if (entry.endsWith(".*")) {
+                String subtree = entry.substring(0, entry.length() - 2);
+                if (form.equals(subtree) || form.startsWith(subtree + ".")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Where the record path {@code segments} is stored. */
+    Location locate(List<Object> segments) {
+        for (Mapping mapping : mappings) {
+            List<String> filter = mapping.filter();
+            if (segments.size() >= filter.size() && segments.subList(0, filter.size()).equals(filter)) {
+                List<Object> attribute = new ArrayList<>(mapping.attribute());
+                attribute.addAll(segments.subList(filter.size(), segments.size()));
+                return new Attribute(List.copyOf(attribute));
+            }
+        }
+        String head = (String) segments.get(0);
+        if (!head.equals(document) && managed.attribute(head) != null) {
+            return new Attribute(segments);
+        }
+        return document != null ? new Document() : new Nowhere();
+    }
+
+    String documentAttribute() {
+        return document;
+    }
+
+    private boolean sortable(List<Object> segments) {
+        if (segments.size() != Paths.keys(segments).size()) {
+            return false;
+        }
+        Model.Managed m = managed;
+        for (int i = 0; i < segments.size(); i++) {
+            Model.Attr attr = m.attribute((String) segments.get(i));
+            if (attr == null || attr.kind() == Model.Kind.COLLECTION) {
+                return false;
+            }
+            if (i < segments.size() - 1) {
+                m = attr.target();
+            }
+        }
+        return true;
+    }
+
+    private static String stripWildcard(String path) {
+        return path.endsWith(".*") ? path.substring(0, path.length() - 2) : path;
+    }
+
+    @Override
+    public String toString() {
+        return "JpaBinding[" + entityType.getSimpleName() + ", fields=" + fields + (document == null ? "" : ", document=" + document) + "]";
+    }
+
+    /** Configures a {@link JpaBinding}. */
+    public static final class Builder<T> {
+        private final Class<T> entityType;
+        private final List<String> fields = new ArrayList<>();
+        private final Map<String, String> mapped = new LinkedHashMap<>();
+        private String document;
+
+        private Builder(Class<T> entityType) {
+            this.entityType = java.util.Objects.requireNonNull(entityType, "entityType");
+        }
+
+        /**
+         * A filter path that is the entity attribute path of the same name: dots go through
+         * embeddables and associations to one entity, and a collection attribute is quantified
+         * over. If its first key is not an attribute, it is read from the document.
+         */
+        public Builder<T> field(String path) {
+            fields.add(java.util.Objects.requireNonNull(path, "path"));
+            return this;
+        }
+
+        /** A filter path stored at a different entity attribute path. With {@code .*}, a subtree. */
+        public Builder<T> field(String path, String attributePath) {
+            field(path);
+            mapped.put(path, java.util.Objects.requireNonNull(attributePath, "attributePath"));
+            return this;
+        }
+
+        public Builder<T> fields(String... paths) {
+            for (String path : paths) {
+                field(path);
+            }
+            return this;
+        }
+
+        /**
+         * A {@code jsonb} attribute holding the record as a JSON document (for example
+         * {@code @JdbcTypeCode(SqlTypes.JSON)} on a {@code jsonb} column). Every allowed path
+         * that is not a typed attribute is read from it, keeping missing and null apart (§4.2).
+         * PostgreSQL only.
+         */
+        public Builder<T> document(String attribute) {
+            this.document = java.util.Objects.requireNonNull(attribute, "attribute");
+            return this;
+        }
+
+        /** @throws IllegalArgumentException if a field is not a path, or not stored anywhere this binding can read */
+        public JpaBinding<T> build() {
+            return new JpaBinding<>(this);
+        }
+    }
+}
