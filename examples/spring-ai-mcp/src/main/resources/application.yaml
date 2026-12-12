@@ -1,0 +1,19 @@
+spring:
+  application:
+    name: openpredicate-pets
+  datasource:
+    url: ${PETS_DATABASE_URL:jdbc:postgresql://localhost:5432/pets}
+    username: ${PETS_DATABASE_USERNAME:pets}
+    password: ${PETS_DATABASE_PASSWORD:pets}
+  jpa:
+    # An example: the schema is created at startup, seeded with the eight pets, and dropped at shutdown.
+    hibernate:
+      ddl-auto: create-drop
+    open-in-view: false
+  ai:
+    mcp:
+      server:
+        name: openpredicate-pets
+        version: 0.1.0
+        # Streamable HTTP, at POST /mcp: what current MCP clients speak.
+        protocol: STREAMABLE

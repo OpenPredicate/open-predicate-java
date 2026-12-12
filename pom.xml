@@ -27,6 +27,7 @@
     <module>openpredicate-jpa</module>
     <module>openpredicate-spring-boot-autoconfigure</module>
     <module>openpredicate-spring-boot-starter</module>
+    <module>examples/spring-ai-mcp</module>
   </modules>
 
   <properties>
