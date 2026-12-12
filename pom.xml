@@ -24,6 +24,7 @@
 
   <modules>
     <module>openpredicate-core</module>
+    <module>openpredicate-jpa</module>
   </modules>
 
   <properties>
