@@ -12,6 +12,7 @@ this library and SPEC.md disagree, SPEC.md is right, and the disagreement is a b
 | --- | --- |
 | `openpredicate-core` | Strict parsing (§2.3), two-stage validation with the §7 limits, the five §8 problems, and the per-resource filter-schema generator. Jackson 3 and a JSON Schema validator; no framework. |
 | `openpredicate-jpa` | Compiles a validated filter to a Spring Data JPA `Specification<T>`, over typed entity attributes and a PostgreSQL `jsonb` document. Hibernate ORM 7, PostgreSQL. |
+| `openpredicate-spring-boot-starter` | Spring Boot 4 auto-configuration: search resources from configuration or beans, an `@OpenPredicateFilter` argument resolver, §8 problems as `ProblemDetail`, and an opt-in search endpoint. |
 
 ## Use
 
@@ -116,6 +117,73 @@ The conformance vectors of all four profiles pass through a document binding and
 A typed-only binding passes the rest, and rejects the ones it cannot answer with the right
 problem: `$exists`, a field whose type differs between records, and structural equality of an
 embeddable or a collection (see `ConformanceTest`).
+
+## Spring Boot
+
+```xml
+<dependency>
+  <groupId>tech.openpredicate</groupId>
+  <artifactId>openpredicate-spring-boot-starter</artifactId>
+</dependency>
+```
+
+Declare a search resource: the entity, what a filter may name, and the resource's JSON Schema, from
+which the filter schema and capability document are generated at startup.
+
+```yaml
+openpredicate:
+  resources:
+    pets:
+      entity: com.example.Pet
+      fields: [id, name, species, status, born, tags, shelter.*, vaccinations.*]
+      attributes:
+        "[city]": shelter.city                # a filter path mapped to another attribute
+      resource-schema: classpath:pet.schema.json
+      endpoint:
+        path: /pets/search                    # opt-in; without a path there is no endpoint
+```
+
+Then either use the argument resolver in your own controller, with your own response shape:
+
+```java
+@PostMapping("/pets/search")
+Page<PetView> search(@OpenPredicateFilter Specification<Pet> filter, Pageable page) {
+    return pets.findAll(filter, page).map(PetView::of);   // pets: JpaSpecificationExecutor<Pet>
+}
+```
+
+or let the endpoint serve it. Either way the body is `{"filter": …}`, parsed strictly and validated
+before it is compiled, and a rejection is a 400 `application/problem+json` with the §8 condition's
+`type`, a `pointer` at the clause, and `queryableFields` or `accepted` where they help.
+
+The endpoint, when a resource declares a path:
+
+| Request | Response |
+| --- | --- |
+| `POST /pets/search?page=0&size=20&sort=name` | `{"data": [...], "page": {...}}`, with a `describedby` link |
+| `GET /pets/search/capabilities` | the §2.2 capability document |
+| `GET /pets/search/filter-schema` | the generated filter schema |
+
+It is cautious by default:
+- **Responses are projected.** Each record carries `id` and the first segment of each allowlisted
+  path, and nothing else, so a field the binding keeps private isn't returned (`response-fields`
+  overrides this).
+- **Sorting is allowlisted too.** Only fields that map to a single attribute can be sorted on;
+  sorting by any other attribute would leak its order one comparison at a time.
+- **A missing filter is no restriction; `{"filter": {}}` is `malformed-query`,** as the grammar says.
+
+For full control over the binding, declare the resource as a bean instead:
+
+```java
+@Bean
+SearchResource<Pet> pets(@Value("classpath:pet.schema.json") Resource schema) {
+    return SearchResource.builder("pets", Pet.class)
+            .binding(b -> b.fields("name", "status", "tags").field("city", "shelter.city").document("extra"))
+            .resourceSchema(schema)
+            .endpoint("/pets/search")
+            .build();
+}
+```
 
 ## Development
 
