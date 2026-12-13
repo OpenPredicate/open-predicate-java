@@ -42,6 +42,7 @@ class TypedTest {
     /** The same, with a presence flag on microchip: Ada's is false over a stale value, Bruno's true over NULL. */
     static final JpaBinding<Pet> FLAGGED = JpaBinding.builder(Pet.class)
             .fields(PETS.fields().toArray(String[]::new))
+            .field("chip", "microchip")
             .presence("microchip", "microchipRecorded")
             .build();
 
