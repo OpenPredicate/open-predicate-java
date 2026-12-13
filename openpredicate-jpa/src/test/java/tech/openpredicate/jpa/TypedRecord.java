@@ -18,7 +18,8 @@ import java.util.List;
  * The conformance records as typed attributes, without a document. {@code notes} has no column:
  * across the records it is a string, a number, an array, an object, a boolean and null, which no
  * typed attribute can hold. {@code status} is an enum stored by ordinal, which the compiler
- * matches by name all the same.
+ * matches by name all the same. NULL is absent in the attributes some records lack; {@code
+ * microchip}, null in two records and absent in a third, keeps them apart with a flag.
  */
 @Entity
 @Table(name = "op_typed_record")
@@ -53,6 +54,9 @@ public class TypedRecord {
     Double weightKg;
     Boolean neutered;
     String microchip;
+
+    /** Whether the record has a microchip member, which is null in two records and absent in one. */
+    Boolean microchipPresent;
     Integer priceCents;
     Long costCents;
 

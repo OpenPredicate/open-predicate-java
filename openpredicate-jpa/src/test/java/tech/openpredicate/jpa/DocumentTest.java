@@ -306,9 +306,10 @@ class DocumentTest {
 
     @Test
     void theElementOfAQuantifierIsAlwaysPresent() {
-        Problem p = problem("{\"items\": {\"$some\": {\"$exists\": true}}}", DOCUMENT);
-        assertEquals(Condition.UNSUPPORTED_OPERATOR, p.condition());
-        assertEquals("/filter/items/$some/$exists", p.pointer());
+        // §4.2: $exists is total, and an element is there; r3's items are empty.
+        assertEquals(List.of("r1", "r2", "r4"), search(records, "records", "{\"items\": {\"$some\": {\"$exists\": true}}}"));
+        assertEquals(List.of("r3"), search(records, "records", "{\"items\": {\"$every\": {\"$exists\": false}}}"));
+        assertEquals(List.of(), search(records, "records", "{\"items\": {\"$some\": {\"$exists\": false}}}"));
     }
 
     @Test

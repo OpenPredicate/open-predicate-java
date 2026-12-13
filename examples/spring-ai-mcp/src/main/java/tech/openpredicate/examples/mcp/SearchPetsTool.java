@@ -142,12 +142,16 @@ public class SearchPetsTool {
         return limit.asInt();
     }
 
-    /** {@code id} and the first segment of each allowlisted path: what a client may filter on, and nothing else. */
+    /**
+     * {@code id} and the first segment of each allowlisted path: what a client may filter on, and
+     * nothing else. A null is shown as null and an absent member not at all, as the filter saw them.
+     */
     private JsonNode project(JsonNode record) {
+        pets.binding().omitAbsent(record);
         ObjectNode out = mapper.createObjectNode();
         for (String field : pets.responseFields()) {
             JsonNode value = record.get(field);
-            if (value != null && !value.isNull()) {
+            if (value != null) {
                 out.set(field, value);
             }
         }

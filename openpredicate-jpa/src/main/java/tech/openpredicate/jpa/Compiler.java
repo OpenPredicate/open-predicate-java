@@ -148,7 +148,7 @@ final class Compiler {
         JpaBinding.Location location = binding.locate(full);
         if (location instanceof JpaBinding.Attribute attribute) {
             try {
-                return new Acc(Typed.resolve(binding.managed, null, attribute.segments(), key), full);
+                return new Acc(Typed.resolve(binding.managed, null, attribute.segments(), key, binding.absence(full)), full);
             } catch (Typed.Unresolved unresolved) {
                 throw new Problem(Condition.UNKNOWN_FIELD, "\"" + key + "\" is not a queryable path: " + unresolved.getMessage() + ".",
                         at(path), Map.of("queryableFields", List.copyOf(new TreeSet<>(binding.fields()))));
@@ -171,7 +171,7 @@ final class Compiler {
             List<Object> relative = a.segments().subList(c.segments().size(), a.segments().size());
             Model.Element element = plural.attr().element();
             try {
-                return Typed.resolve(element.managed(), element.basic(), relative, key);
+                return Typed.resolve(element.managed(), element.basic(), relative, key, binding.absence(full));
             } catch (Typed.Unresolved unresolved) {
                 throw new Problem(Condition.UNKNOWN_FIELD, "\"" + key + "\" is not a queryable path: " + unresolved.getMessage() + ".",
                         at(path), Map.of("queryableFields", List.copyOf(new TreeSet<>(binding.fields()))));
@@ -225,6 +225,7 @@ final class Compiler {
             case "$lte":
                 return order(acc, op, operand, path);
             case "$exists": {
+                // §4.2: total, never UNKNOWN.
                 boolean exists = operand.asBoolean();
                 if (v instanceof Typed.Nothing) {
                     return exists ? Clause.FALSE : Clause.TRUE;
@@ -232,8 +233,12 @@ final class Compiler {
                 if (v instanceof Doc doc && doc.canBeAbsent) {
                     return Clause.of(exists ? Sql.of("(NOT ", doc.missing(), ")") : doc.missing());
                 }
-                throw new Problem(Condition.UNSUPPORTED_OPERATOR,
-                        "$exists cannot be answered here: absent and null are stored alike (SPEC.md §4.2).", at(path));
+                Typed.Presence present = v instanceof Typed.Value value ? value.present() : null;
+                if (present == null) {
+                    // An element of an array, an array's length, a typed member always there.
+                    return exists ? Clause.TRUE : Clause.FALSE;
+                }
+                return Typed.exists(present, exists);
             }
             case "$isNull":
                 return isNull(v, operand.asBoolean(), path);
@@ -375,12 +380,18 @@ final class Compiler {
         if (v instanceof Length length) {
             return Clause.of(Sql.of("(", length.expr(), isNull ? " IS NULL)" : " IS NOT NULL)"));
         }
-        if (v instanceof Typed.Plural) {
-            return isNull ? Clause.FALSE : Clause.TRUE; // a collection is never null
+        if (v instanceof Typed.Plural plural) {
+            return Typed.unlessAbsent(plural.present(), isNull ? Clause.FALSE : Clause.TRUE); // a collection is never null
         }
-        if (v instanceof Typed.Composite) {
-            throw new Problem(Condition.UNSUPPORTED_OPERATOR,
-                    "Whether an embeddable or an association is null cannot be answered here.", at(path));
+        if (v instanceof Typed.Composite composite) {
+            if (composite.element()) {
+                return Typed.unlessAbsent(composite.present(), isNull ? Clause.FALSE : Clause.TRUE); // an element is never null
+            }
+            if (composite.ref() == null) {
+                throw new Problem(Condition.UNSUPPORTED_OPERATOR,
+                        "Whether an embeddable or an association inside an element at a position is null is not implemented here.", at(path));
+            }
+            return Typed.isNull(composite, isNull);
         }
         Doc doc = (Doc) v;
         // jsonb_typeof of a missing member is NULL already; the CASE says so rather than relying on it.

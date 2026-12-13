@@ -23,6 +23,9 @@ public class Pet {
     private Boolean neutered;
     private String microchip;
 
+    /** Whether the record has a microchip member: null is "has none", absent is "not recorded". */
+    private Boolean microchipRecorded;
+
     @ElementCollection
     @CollectionTable(name = "pet_tags")
     private List<String> tags = new ArrayList<>();
@@ -53,6 +56,8 @@ public class Pet {
     public void setNeutered(Boolean neutered) { this.neutered = neutered; }
     public String getMicrochip() { return microchip; }
     public void setMicrochip(String microchip) { this.microchip = microchip; }
+    public Boolean getMicrochipRecorded() { return microchipRecorded; }
+    public void setMicrochipRecorded(Boolean microchipRecorded) { this.microchipRecorded = microchipRecorded; }
     public List<String> getTags() { return tags; }
     public void setTags(List<String> tags) { this.tags = tags; }
     public Shelter getShelter() { return shelter; }

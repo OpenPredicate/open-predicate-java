@@ -40,6 +40,8 @@ public class OpenPredicateAutoConfiguration {
         SearchResource.Builder<T> builder = SearchResource.builder(name, entity).binding(b -> {
             p.getFields().forEach(b::field);
             p.getAttributes().forEach(b::field);
+            b.absentWhenNull(p.getAbsentWhenNull().toArray(String[]::new));
+            p.getPresence().forEach(b::presence);
             if (p.getDocument() != null) {
                 b.document(p.getDocument());
             }

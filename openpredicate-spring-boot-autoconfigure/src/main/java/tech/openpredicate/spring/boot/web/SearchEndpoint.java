@@ -98,6 +98,7 @@ public final class SearchEndpoint<T> {
         if (!record.isObject()) {
             return record;
         }
+        resource.binding().omitAbsent(record); // what the filter saw (§4.2)
         ObjectNode out = mapper.createObjectNode();
         for (String field : resource.responseFields()) {
             JsonNode value = record.get(field);

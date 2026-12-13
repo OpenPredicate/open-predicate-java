@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What a filter may name, and where each path is stored. Immutable and thread-safe.
@@ -31,6 +33,14 @@ import java.util.Set;
  * collection ({@code @ElementCollection}, {@code @OneToMany}, {@code @ManyToMany}), which the
  * collection operators quantify over. Every other path is read from the {@link
  * Builder#document(String) document}, a {@code jsonb} attribute holding the record as JSON.
+ *
+ * <p>A column holds one NULL where a record has two states, a member that is null and one that is
+ * absent (§4.2). Each typed basic attribute says which one NULL is, and {@code $exists} is
+ * answered from that: by default NULL is <b>null</b>, so the member is there whenever the path
+ * reaches it; {@link Builder#absentWhenNull(String...)} makes NULL <b>absent</b>; and {@link
+ * Builder#presence(String, String)} keeps both, with a boolean attribute that says whether the
+ * member is there. A path through an embeddable or an association that is null, or a position a
+ * list does not have, reaches nothing (§3.4).
  */
 public final class JpaBinding<T> {
 
@@ -41,8 +51,18 @@ public final class JpaBinding<T> {
     private final String document;
     final Model.Managed managed;
 
+    private final Map<String, Absence> absences;
+
     /** A filter path stored under another attribute path. */
     private record Mapping(List<String> filter, List<String> attribute) {}
+
+    /**
+     * How a typed attribute stores a member the record does not have (§4.2). {@code path} is the
+     * filter path, {@code attributePath} the entity attribute path it is stored at, and {@code
+     * flag}, when there is one, the boolean attribute beside it that is true when the member is
+     * there. Without a flag, NULL is absent.
+     */
+    public record Absence(String path, String attributePath, String flag) {}
 
     /** Where a path is stored. */
     sealed interface Location permits Attribute, Document, Nowhere {}
@@ -118,6 +138,45 @@ public final class JpaBinding<T> {
         }
         this.fields = Collections.unmodifiableSet(fields);
         this.attributePaths = Collections.unmodifiableMap(attributePaths);
+
+        Map<String, Absence> absences = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : builder.absences.entrySet()) {
+            String path = entry.getKey();
+            String flag = entry.getValue();
+            List<Object> segments = Paths.parse(path);
+            if (segments.size() != Paths.keys(segments).size()) {
+                throw new IllegalArgumentException("\"" + path + "\": name a member by its keys, without positions");
+            }
+            if (!allows(segments)) {
+                throw new IllegalArgumentException("\"" + path + "\" is not one of the binding's fields");
+            }
+            if (!(locate(segments) instanceof Attribute attribute)) {
+                throw new IllegalArgumentException("\"" + path + "\" is read from the document, which keeps absent and null apart already");
+            }
+            if (!(resolveForCheck(attribute.segments(), path) instanceof Typed.Basic)) {
+                throw new IllegalArgumentException("\"" + path + "\" is not a basic attribute: only a basic attribute's NULL can mean absent");
+            }
+            if (flag != null) {
+                List<Object> sibling = new ArrayList<>(attribute.segments());
+                sibling.set(sibling.size() - 1, flag);
+                if (!(resolveForCheck(sibling, flag) instanceof Typed.Basic basic) || basic.type().sort != BasicType.Sort.BOOLEAN) {
+                    throw new IllegalArgumentException("\"" + flag + "\", the presence flag of \"" + path
+                            + "\", is not a boolean attribute beside it");
+                }
+            }
+            // Keyed by the attribute: how a column stores absence is the column's, whatever path names it.
+            String stored = String.join(".", Paths.keys(attribute.segments()));
+            absences.put(stored, new Absence(Paths.keyForm(segments), stored, flag));
+        }
+        this.absences = Collections.unmodifiableMap(absences);
+    }
+
+    private Typed.Value resolveForCheck(List<Object> segments, String what) {
+        try {
+            return Typed.resolve(managed, null, segments, what, true);
+        } catch (Typed.Unresolved unresolved) {
+            throw new IllegalArgumentException("\"" + what + "\": " + unresolved.getMessage());
+        }
     }
 
     public static <T> Builder<T> builder(Class<T> entityType) {
@@ -151,6 +210,65 @@ public final class JpaBinding<T> {
         } catch (IllegalArgumentException notAPath) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * The typed attributes whose NULL is not null (§4.2): absent, or absent unless a flag says
+     * otherwise. Every other typed basic attribute reports NULL as null. A response that shows
+     * records should leave out what this says is absent, so that a client sees the record the
+     * filter was evaluated against.
+     */
+    public List<Absence> absences() {
+        return List.copyOf(absences.values());
+    }
+
+    /**
+     * Leaves out of {@code entity}, an entity as Jackson writes it, each member the binding stores
+     * as absent, and each presence flag, so that what a client is shown is the record the filter
+     * was evaluated against (§4.2): a NULL that is absent is no member, not {@code null}. Changes
+     * {@code entity} in place and returns it.
+     */
+    public JsonNode omitAbsent(JsonNode entity) {
+        for (Absence absence : absences.values()) {
+            omit(entity, absence.attributePath().split("\\."), 0, absence.flag());
+        }
+        return entity;
+    }
+
+    private static void omit(JsonNode node, String[] keys, int i, String flag) {
+        if (node.isArray()) {
+            node.forEach(element -> omit(element, keys, i, flag));
+            return;
+        }
+        if (!(node instanceof ObjectNode object)) {
+            return;
+        }
+        if (i < keys.length - 1) {
+            JsonNode next = object.get(keys[i]);
+            if (next != null) {
+                omit(next, keys, i + 1, flag);
+            }
+            return;
+        }
+        if (flag == null) {
+            JsonNode value = object.get(keys[i]);
+            if (value != null && value.isNull()) {
+                object.remove(keys[i]);
+            }
+            return;
+        }
+        JsonNode present = object.remove(flag);
+        if (present != null && !(present.isBoolean() && present.booleanValue())) {
+            object.remove(keys[i]);
+        }
+    }
+
+    /** How the record path {@code segments} (keys and positions) stores absence, or null for NULL is null. */
+    Absence absence(List<Object> segments) {
+        if (absences.isEmpty() || !(locate(segments) instanceof Attribute attribute)) {
+            return null;
+        }
+        return absences.get(String.join(".", Paths.keys(attribute.segments())));
     }
 
     /** Whether a filter may name the path {@code segments}, from the record (§3.5). */
@@ -222,6 +340,7 @@ public final class JpaBinding<T> {
         private final Class<T> entityType;
         private final List<String> fields = new ArrayList<>();
         private final Map<String, String> mapped = new LinkedHashMap<>();
+        private final Map<String, String> absences = new LinkedHashMap<>();
         private String document;
 
         private Builder(Class<T> entityType) {
@@ -260,6 +379,31 @@ public final class JpaBinding<T> {
          */
         public Builder<T> document(String attribute) {
             this.document = java.util.Objects.requireNonNull(attribute, "attribute");
+            return this;
+        }
+
+        /**
+         * Basic attributes whose NULL means the record has no such member (§4.2): {@code $exists}
+         * is {@code IS NOT NULL}, and the member is never null, so {@code $isNull} is never TRUE.
+         * Each is a filter path among the fields, named by its keys ({@code
+         * vaccinations.boosterDue} for a member of a collection's elements). Without this, NULL
+         * is null.
+         */
+        public Builder<T> absentWhenNull(String... paths) {
+            for (String path : paths) {
+                absences.put(java.util.Objects.requireNonNull(path, "path"), null);
+            }
+            return this;
+        }
+
+        /**
+         * A basic attribute that keeps absent and null apart with a flag: {@code flagAttribute},
+         * a {@code Boolean} attribute of the same entity or embeddable, is true when the record has
+         * the member, which is then null if the attribute is NULL; false or NULL when it does not,
+         * whatever the attribute holds.
+         */
+        public Builder<T> presence(String path, String flagAttribute) {
+            absences.put(java.util.Objects.requireNonNull(path, "path"), java.util.Objects.requireNonNull(flagAttribute, "flagAttribute"));
             return this;
         }
 

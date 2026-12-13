@@ -20,11 +20,14 @@ import tools.jackson.databind.JsonNode;
  * Typed entity attributes: resolving a path through the entity model, and the criteria a typed
  * value is compared with.
  *
- * <p>A typed attribute stores an absent value and a null one alike, as NULL, so it reports both
- * as null (§4.2): {@code $isNull} is {@code IS NULL}, and {@code $exists}, which cannot be
- * answered, is rejected as {@code unsupported-operator}. A collection attribute is never null: a
- * record without one has an empty array. An operand of a class the attribute can never hold is
- * rejected at the boundary as {@code invalid-operand} (§4.3), as is a date that is not one.
+ * <p>A typed attribute stores an absent value and a null one in one NULL, and the binding says
+ * which one it is (§4.2, {@link JpaBinding.Absence}): null by default, absent with {@code
+ * absentWhenNull}, and either with a presence flag. A member is there when every embeddable and
+ * association on its path is, and every position (§3.4), and its own attribute says so; that is
+ * what {@code $exists} tests, and {@code $isNull} is UNKNOWN where it fails. A collection
+ * attribute is never null: a record without one has an empty array. An operand of a class the
+ * attribute can never hold is rejected at the boundary as {@code invalid-operand} (§4.3), as is a
+ * date that is not one.
  */
 final class Typed {
 
@@ -42,17 +45,38 @@ final class Typed {
         Expression<?> expression(Render r);
     }
 
-    /** What a typed path resolves to. */
-    sealed interface Value permits Basic, Composite, Plural, Nothing {}
+    /** Whether the member a path names is there (§4.2): a two-valued predicate, from {@link Render#base}. */
+    interface Presence {
+        Predicate test(Render r);
+    }
+
+    /** What a typed path resolves to. {@code present} is null where the member is always there. */
+    sealed interface Value permits Basic, Composite, Plural, Nothing {
+        default Presence present() {
+            return null;
+        }
+    }
 
     /** A value of a basic type: an attribute, an element, an array's size. */
-    record Basic(Ref ref, BasicType type, String what) implements Value {}
+    record Basic(Ref ref, BasicType type, String what, Presence present) implements Value {
+        Basic(Ref ref, BasicType type, String what) {
+            this(ref, type, what, null);
+        }
+    }
 
-    /** An embeddable or an associated entity: an object (§4.3). */
-    record Composite(String what) implements Value {}
+    /**
+     * An embeddable or an associated entity: an object (§4.3). {@code element} for an element of
+     * a collection, which is never null; {@code ref} is null for one, and for an object reached
+     * through a position, whose nullness is not read here.
+     */
+    record Composite(Ref ref, String what, Presence present, boolean element) implements Value {
+        Composite(String what) {
+            this(null, what, null, true);
+        }
+    }
 
     /** A collection attribute: an array (§4.3). {@code steps} ends with the collection itself. */
-    record Plural(List<Step> steps, Model.Attr attr, String what) implements Value {
+    record Plural(List<Step> steps, Model.Attr attr, String what, Presence present) implements Value {
         /** Whether it can be reached without passing through a position in another collection. */
         boolean direct() {
             return steps.stream().allMatch(s -> s.attr() != null && (s.attr() == attr || s.attr().kind() != Model.Kind.COLLECTION));
@@ -73,8 +97,9 @@ final class Typed {
      * {@code segments}, attribute names and indexes, resolved from {@code managed} (an entity or
      * embeddable) or, when that is null, from a basic element of type {@code basic}.
      */
-    static Value resolve(Model.Managed managed, BasicType basic, List<Object> segments, String what) throws Unresolved {
-        return resolve(managed, basic, segments, what, false);
+    static Value resolve(Model.Managed managed, BasicType basic, List<Object> segments, String what, JpaBinding.Absence absence)
+            throws Unresolved {
+        return resolve(managed, basic, segments, what, false, absence);
     }
 
     /**
@@ -82,6 +107,11 @@ final class Typed {
      * inside a quantifier does (§3.5): for checking a binding's fields.
      */
     static Value resolve(Model.Managed managed, BasicType basic, List<Object> segments, String what, boolean elements) throws Unresolved {
+        return resolve(managed, basic, segments, what, elements, null);
+    }
+
+    private static Value resolve(Model.Managed managed, BasicType basic, List<Object> segments, String what, boolean elements,
+            JpaBinding.Absence absence) throws Unresolved {
         List<Step> steps = new ArrayList<>();
         Object state = managed != null ? managed : basic;
         for (Object segment : segments) {
@@ -127,27 +157,124 @@ final class Typed {
                 return new Nothing();
             }
         }
+        List<Step> path = List.copyOf(steps);
+        String flag = absence == null ? null : absence.flag();
         if (state instanceof BasicType type) {
-            List<Step> path = List.copyOf(steps);
-            return new Basic(r -> walk(r, r.base, path, 0, type.javaType), type, what);
+            JpaBinding.Absence leaf = path.isEmpty() || path.get(path.size() - 1).attr() == null ? null : absence;
+            return new Basic(r -> walk(r, r.base, path, 0, type.javaType, flag), type, what, presence(path, leaf));
         }
         if (state instanceof Model.Attr collection) {
-            return new Plural(List.copyOf(steps), collection, what);
+            return new Plural(path, collection, what, presence(path, null));
         }
-        return new Composite(what);
+        boolean element = !path.isEmpty() && path.get(path.size() - 1).attr() == null;
+        boolean positioned = path.stream().anyMatch(step -> step.attr() == null);
+        return new Composite(positioned ? null : r -> walk(r, r.base, path, 0, Object.class, null), what, presence(path, null), element);
+    }
+
+    // -- presence (§3.4, §4.2) ----------------------------------------------------------------------
+
+    /** Whether the member at {@code steps} is there, or null if it always is. */
+    private static Presence presence(List<Step> steps, JpaBinding.Absence absence) {
+        boolean always = absence == null;
+        for (int i = 0; i < steps.size() - 1 && always; i++) {
+            Model.Attr attr = steps.get(i).attr();
+            always = attr != null && attr.kind() != Model.Kind.COLLECTION && attr.kind() != Model.Kind.EMBEDDED
+                    && attr.kind() != Model.Kind.TO_ONE;
+        }
+        return always ? null : r -> present(r, r.base, steps, 0, absence);
+    }
+
+    /**
+     * Every embeddable and association before the last step is there, every position is, and the
+     * last step's own rule holds. An embeddable is there when one of its columns is not NULL,
+     * which is when Hibernate reads one; an association, when its row is joined.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static Predicate present(Render r, From<?, ?> from, List<Step> steps, int i, JpaBinding.Absence absence) {
+        List<Predicate> all = new ArrayList<>();
+        for (; i < steps.size(); i++) {
+            Model.Attr attr = steps.get(i).attr();
+            boolean last = i == steps.size() - 1;
+            switch (attr.kind()) {
+                case BASIC -> {
+                    if (absence != null && absence.flag() == null) {
+                        all.add(r.cb.isNotNull(from.get(attr.name())));
+                    } else if (absence != null) {
+                        Expression<Boolean> flag = from.get(absence.flag());
+                        all.add(r.cb.and(r.cb.isNotNull(flag), r.cb.isTrue(flag)));
+                    }
+                }
+                case EMBEDDED -> {
+                    if (!last) {
+                        all.add(r.cb.isNotNull(from.get(attr.name())));
+                        from = r.join(from, attr.name());
+                    }
+                }
+                case TO_ONE -> {
+                    if (!last) {
+                        from = r.join(from, attr.name());
+                        all.add(r.cb.isNotNull(from));
+                    }
+                }
+                case COLLECTION -> {
+                    if (!last) {
+                        int index = steps.get(i + 1).index();
+                        Subquery<Integer> sub = r.query.subquery(Integer.class);
+                        ListJoin<?, ?> element = correlate(sub, from).joinList(attr.name());
+                        Render inner = r.element(sub, element);
+                        Predicate at = r.cb.equal(element.index(), r.bind(index));
+                        Predicate rest = present(inner, element, steps, i + 2, absence);
+                        sub.select(r.cb.literal(1));
+                        sub.where(rest == null ? at : r.cb.and(at, rest));
+                        all.add(r.cb.exists(sub));
+                        return r.cb.and(all.toArray(Predicate[]::new));
+                    }
+                }
+                default -> throw new IllegalStateException(attr.toString());
+            }
+        }
+        return all.isEmpty() ? null : r.cb.and(all.toArray(Predicate[]::new));
+    }
+
+    /** {@code $exists} (§4.2): never UNKNOWN. */
+    static Clause exists(Presence present, boolean exists) {
+        return r -> exists ? present.test(r) : Clause.negate(r, present.test(r));
+    }
+
+    /** {@code clause} where the member is there, and UNKNOWN where it is not. */
+    static Clause unlessAbsent(Presence present, Clause clause) {
+        if (present == null) {
+            return clause;
+        }
+        return r -> r.cb.isTrue(r.cb.<Boolean>selectCase()
+                .when(Clause.negate(r, present.test(r)), r.cb.nullLiteral(Boolean.class))
+                .otherwise(clause.predicate(r)));
     }
 
     // -- rendering paths --------------------------------------------------------------------------
 
     /** The expression at {@code steps[i..]} from {@code from}; an index into a list is a scalar subquery. */
     @SuppressWarnings({"rawtypes", "unchecked"})
-    private static Expression<?> walk(Render r, From<?, ?> from, List<Step> steps, int i, Class<?> type) {
+    private static Expression<?> walk(Render r, From<?, ?> from, List<Step> steps, int i, Class<?> type, String flag) {
         for (; i < steps.size(); i++) {
             Model.Attr attr = steps.get(i).attr();
             switch (attr.kind()) {
-                case EMBEDDED, TO_ONE -> from = r.join(from, attr.name());
+                case EMBEDDED -> {
+                    if (i == steps.size() - 1) {
+                        return from.get(attr.name());
+                    }
+                    from = r.join(from, attr.name());
+                }
+                case TO_ONE -> from = r.join(from, attr.name());
                 case BASIC -> {
-                    return from.get(attr.name());
+                    Expression value = from.get(attr.name());
+                    if (flag == null) {
+                        return value;
+                    }
+                    // An absent member holds no value, whatever its column does.
+                    Expression<Boolean> present = from.get(flag);
+                    return r.cb.selectCase().when(r.cb.and(r.cb.isNotNull(present), r.cb.isTrue(present)), value)
+                            .otherwise(r.cb.nullLiteral(type));
                 }
                 case COLLECTION -> {
                     // §3.4: no element at the index is zero values, which is NULL here.
@@ -155,7 +282,7 @@ final class Typed {
                     Subquery sub = r.query.subquery(type);
                     ListJoin<?, ?> element = correlate(sub, from).joinList(attr.name());
                     Render inner = r.element(sub, element);
-                    sub.select(walk(inner, element, steps, i + 2, type));
+                    sub.select(walk(inner, element, steps, i + 2, type, flag));
                     sub.where(r.cb.equal(element.index(), r.bind(index)));
                     return sub;
                 }
@@ -240,8 +367,14 @@ final class Typed {
         return r -> known(r, v.ref().expression(r));
     }
 
+    /** {@code $isNull}: UNKNOWN where the member is not there (§4.2). */
     static Clause isNull(Basic v, boolean isNull) {
-        return r -> isNull ? r.cb.isNull(v.ref().expression(r)) : r.cb.isNotNull(v.ref().expression(r));
+        return unlessAbsent(v.present(), r -> isNull ? r.cb.isNull(v.ref().expression(r)) : r.cb.isNotNull(v.ref().expression(r)));
+    }
+
+    /** {@code $isNull} on an embeddable or an association. */
+    static Clause isNull(Composite v, boolean isNull) {
+        return unlessAbsent(v.present(), r -> isNull ? r.cb.isNull(v.ref().expression(r)) : r.cb.isNotNull(v.ref().expression(r)));
     }
 
     /** {@code $eq} with a non-null operand of the attribute's class. */

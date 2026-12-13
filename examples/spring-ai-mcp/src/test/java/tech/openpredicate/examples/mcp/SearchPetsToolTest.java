@@ -112,6 +112,29 @@ class SearchPetsToolTest {
                 .containsExactly("Ada", "Bruno", "Mira", "Rex");
     }
 
+    @Test
+    void aMicrochipThatIsNullIsNotOneThatWasNeverRecorded() {
+        // §4.2: Otto and Rex have no microchip; Juno's is not recorded. The response shows what the filter saw.
+        List<JsonNode> unrecorded = found(call("""
+                {"microchip": {"$exists": false}}"""));
+        assertThat(names(unrecorded)).containsExactly("Juno");
+        assertThat(unrecorded.get(0).has("microchip")).isFalse();
+        assertThat(unrecorded.get(0).has("microchipRecorded")).isFalse();
+        List<JsonNode> none = found(call("""
+                {"microchip": {"$isNull": true}}"""));
+        assertThat(names(none)).containsExactly("Otto", "Rex");
+        assertThat(none.get(0).get("microchip").isNull()).isTrue();
+    }
+
+    @Test
+    void aNullInTheArgumentsArrivesAsNull() {
+        // Spring AI's own mapper would drop it, and {"microchip": null, "species": "dog"} would be every dog.
+        assertThat(names(found(call("""
+                {"microchip": null, "species": "dog"}""")))).containsExactly("Rex");
+        assertThat(names(found(call("""
+                {"microchip": {"$in": [null, "CHIP-0001"]}}""")))).containsExactly("Ada", "Otto", "Rex");
+    }
+
     @ParameterizedTest(name = "{0} is {1} at {2}")
     @CsvSource(delimiter = '|', textBlock = """
             {"name": {"$eqq": "Ada"}}                 | malformed-query      | /filter/name/$eqq

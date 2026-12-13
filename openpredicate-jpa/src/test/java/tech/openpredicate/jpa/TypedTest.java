@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.data.jpa.domain.Specification;
 import tech.openpredicate.Condition;
 import tech.openpredicate.Problem;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Typed attributes of an entity mapped as an application would map it: an enum stored by name, a
@@ -31,6 +32,20 @@ class TypedTest {
             .field("chip", "microchip")
             .build();
 
+    /** The same, where NULL is absent for three of them. */
+    static final JpaBinding<Pet> ABSENT = JpaBinding.builder(Pet.class)
+            .fields(PETS.fields().toArray(String[]::new))
+            .field("chip", "microchip")
+            .absentWhenNull("microchip", "born", "vaccinations.boosterDue")
+            .build();
+
+    /** The same, with a presence flag on microchip: Ada's is false over a stale value, Bruno's true over NULL. */
+    static final JpaBinding<Pet> FLAGGED = JpaBinding.builder(Pet.class)
+            .fields(PETS.fields().toArray(String[]::new))
+            .field("chip", "microchip")
+            .presence("microchip", "microchipRecorded")
+            .build();
+
     @BeforeAll
     static void load() {
         Postgres.transaction(em -> {
@@ -42,6 +57,7 @@ class TypedTest {
             ada.weightKg = new BigDecimal("4.2");
             ada.age = 5;
             ada.microchip = "CHIP-1";
+            ada.microchipRecorded = false;
             ada.shelter = new Pet.Shelter("North", "Athens");
             ada.owner = olga;
             ada.tags.addAll(List.of("calm", "indoor"));
@@ -53,6 +69,7 @@ class TypedTest {
             bruno.weightKg = new BigDecimal("22.5");
             bruno.age = 7;
             bruno.shelter = new Pet.Shelter("South", "Patras");
+            bruno.microchipRecorded = true;
             bruno.tags.add("loud");
             bruno.vaccinated("distemper", "2023-05-02T12:00:00Z", null);
             bruno.vaccinated("rabies", "2024-06-01T08:30:00Z", "2025-06-01");
@@ -65,7 +82,11 @@ class TypedTest {
     }
 
     static List<String> search(String filter) {
-        Specification<Pet> spec = OpenPredicateSpecifications.compile(Spec.parse(filter), PETS);
+        return search(filter, PETS);
+    }
+
+    static List<String> search(String filter, JpaBinding<Pet> binding) {
+        Specification<Pet> spec = OpenPredicateSpecifications.compile(Spec.parse(filter), binding);
         return Postgres.ids(Pet.class, spec, null).stream().filter(id -> id.startsWith("t")).toList();
     }
 
@@ -109,6 +130,25 @@ class TypedTest {
                 Arguments.of("{\"chip\": {\"$isNull\": false}}", List.of("t1")),
                 Arguments.of("{\"microchip\": {\"$startsWith\": \"\"}}", List.of("t1")), // TRUE for any string; NULL is UNKNOWN
                 Arguments.of("{\"microchip\": {\"$ne\": \"CHIP-1\", \"$unknownAs\": true}}", List.of("t2", "t3")),
+                // NULL is null, so the member is there wherever the path reaches it (§4.2).
+                Arguments.of("{\"microchip\": {\"$exists\": true}}", List.of("t1", "t2", "t3")),
+                Arguments.of("{\"microchip\": {\"$exists\": false}}", List.of()),
+                Arguments.of("{\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$exists\": false}}}}", List.of()),
+                // A null embeddable or association: t3 has no shelter, t2 no owner. A path into one reaches nothing (§3.4).
+                Arguments.of("{\"shelter.city\": {\"$exists\": false}}", List.of("t3")),
+                Arguments.of("{\"shelter.city\": {\"$exists\": true}}", List.of("t1", "t2")),
+                Arguments.of("{\"shelter.city\": {\"$isNull\": true}}", List.of()),
+                Arguments.of("{\"$not\": {\"shelter.city\": {\"$isNull\": true}}}", List.of("t1", "t2")), // t3 is UNKNOWN
+                Arguments.of("{\"owner.name\": {\"$exists\": false}}", List.of("t2")),
+                Arguments.of("{\"$not\": {\"owner.name\": {\"$isNull\": false}}}", List.of()),
+                Arguments.of("{\"shelter\": {\"$exists\": true}}", List.of("t1", "t2", "t3")),
+                Arguments.of("{\"shelter\": {\"$isNull\": true}}", List.of("t3")),
+                Arguments.of("{\"shelter\": null}", List.of("t3")),
+                Arguments.of("{\"shelter\": {\"$isNull\": false}}", List.of("t1", "t2")),
+                // An element is always there.
+                Arguments.of("{\"tags\": {\"$some\": {\"$exists\": true}}}", List.of("t1", "t2")),
+                Arguments.of("{\"tags\": {\"$every\": {\"$exists\": false}}}", List.of("t3")), // vacuously
+                Arguments.of("{\"vaccinations\": {\"$some\": {\"$isNull\": false}}}", List.of("t1", "t2")),
                 // An embeddable, and an association that is a left join: t2 has no owner.
                 Arguments.of("{\"shelter.city\": \"Athens\"}", List.of("t1")),
                 Arguments.of("{\"owner.name\": \"Olga\"}", List.of("t1", "t3")),
@@ -150,17 +190,89 @@ class TypedTest {
         assertEquals(ids, search(filter));
     }
 
+    static Stream<Arguments> absentWhenNull() {
+        return Stream.of(
+                Arguments.of("{\"microchip\": {\"$exists\": true}}", List.of("t1")),
+                Arguments.of("{\"chip\": {\"$exists\": false}}", List.of("t2", "t3")),
+                // Never null: $isNull is FALSE where the member is there and UNKNOWN where it is not.
+                Arguments.of("{\"microchip\": {\"$isNull\": true}}", List.of()),
+                Arguments.of("{\"microchip\": null}", List.of()),
+                Arguments.of("{\"$not\": {\"microchip\": {\"$isNull\": true}}}", List.of("t1")),
+                Arguments.of("{\"microchip\": {\"$isNull\": false}}", List.of("t1")),
+                Arguments.of("{\"born\": {\"$exists\": false}}", List.of("t3")),
+                Arguments.of("{\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$exists\": false}}}}", List.of("t2")),
+                Arguments.of("{\"vaccinations\": {\"$every\": {\"boosterDue\": {\"$exists\": true}}}}", List.of("t1", "t3")),
+                Arguments.of("{\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$isNull\": true}}}}", List.of()),
+                // Comparisons are as before: UNKNOWN either way.
+                Arguments.of("{\"microchip\": {\"$ne\": \"CHIP-1\", \"$unknownAs\": true}}", List.of("t2", "t3")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("absentWhenNull")
+    void absentWhenNull(String filter, List<String> ids) {
+        assertEquals(ids, search(filter, ABSENT));
+    }
+
+    static Stream<Arguments> flagged() {
+        return Stream.of(
+                Arguments.of("{\"microchip\": {\"$exists\": true}}", List.of("t2")),
+                Arguments.of("{\"microchip\": {\"$exists\": false}}", List.of("t1", "t3")),
+                Arguments.of("{\"microchip\": {\"$isNull\": true}}", List.of("t2")),
+                // A member the flag says is absent holds no value, whatever its column does.
+                Arguments.of("{\"microchip\": \"CHIP-1\"}", List.of()),
+                Arguments.of("{\"microchip\": {\"$like\": \"%\"}}", List.of()),
+                Arguments.of("{\"microchip\": {\"$ne\": \"CHIP-1\", \"$unknownAs\": true}}", List.of("t1", "t2", "t3")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("flagged")
+    void flagged(String filter, List<String> ids) {
+        assertEquals(ids, search(filter, FLAGGED));
+    }
+
+    @Test
+    void omitAbsentShowsTheRecordTheFilterSaw() {
+        JsonNode ada = Spec.parse("""
+                {"microchip": "CHIP-1", "microchipRecorded": false, "born": null,
+                 "vaccinations": [{"vaccine": "rabies", "boosterDue": null}, {"vaccine": "parvo", "boosterDue": "2025-01-01"}]}""");
+        assertEquals(Spec.parse("""
+                {"microchip": "CHIP-1", "microchipRecorded": false,
+                 "vaccinations": [{"vaccine": "rabies"}, {"vaccine": "parvo", "boosterDue": "2025-01-01"}]}"""),
+                ABSENT.omitAbsent(ada.deepCopy()));
+        assertEquals(Spec.parse("""
+                {"born": null, "vaccinations": [{"vaccine": "rabies", "boosterDue": null}, {"vaccine": "parvo", "boosterDue": "2025-01-01"}]}"""),
+                FLAGGED.omitAbsent(ada.deepCopy()));
+        JsonNode bruno = Spec.parse("{\"microchip\": null, \"microchipRecorded\": true}");
+        assertEquals(Spec.parse("{\"microchip\": null}"), FLAGGED.omitAbsent(bruno));
+    }
+
+    @Test
+    void anAbsenceIsDeclaredOnABasicFieldOfTheBinding() {
+        assertEquals(List.of(new JpaBinding.Absence("microchip", "microchip", null), new JpaBinding.Absence("born", "born", null),
+                new JpaBinding.Absence("vaccinations.boosterDue", "vaccinations.boosterDue", null)), ABSENT.absences());
+        assertEquals(List.of(new JpaBinding.Absence("chip", "microchip", null)),
+                JpaBinding.builder(Pet.class).field("chip", "microchip").absentWhenNull("chip").build().absences());
+        assertEquals(List.of(), PETS.absences());
+        for (java.util.function.Consumer<JpaBinding.Builder<Pet>> wrong : List.<java.util.function.Consumer<JpaBinding.Builder<Pet>>>of(
+                b -> b.absentWhenNull("colour"),                   // not a field
+                b -> b.absentWhenNull("species"),                  // not among these fields
+                b -> b.absentWhenNull("shelter"),                  // an embeddable
+                b -> b.absentWhenNull("tags"),                     // a collection
+                b -> b.absentWhenNull("vaccinations[0].boosterDue"), // a position
+                b -> b.presence("microchip", "name"),              // not a boolean
+                b -> b.presence("microchip", "nothing"))) {        // not an attribute
+            JpaBinding.Builder<Pet> builder = JpaBinding.builder(Pet.class).fields("name", "microchip", "shelter.*", "tags", "vaccinations.*");
+            wrong.accept(builder);
+            assertThrows(IllegalArgumentException.class, builder::build);
+        }
+    }
+
     static Problem problem(String filter) {
         return assertThrows(Problem.class, () -> OpenPredicateSpecifications.compile(Spec.parse(filter), PETS));
     }
 
     static Stream<Arguments> rejections() {
         return Stream.of(
-                // §4.2: absent and null are stored alike.
-                Arguments.of("{\"microchip\": {\"$exists\": true}}", Condition.UNSUPPORTED_OPERATOR, "/filter/microchip/$exists"),
-                Arguments.of("{\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$exists\": false}}}}", Condition.UNSUPPORTED_OPERATOR,
-                        "/filter/vaccinations/$some/boosterDue/$exists"),
-                Arguments.of("{\"tags\": {\"$some\": {\"$exists\": true}}}", Condition.UNSUPPORTED_OPERATOR, "/filter/tags/$some/$exists"),
                 // §4.3: an operand the attribute could never hold is rejected at the boundary.
                 Arguments.of("{\"name\": 3}", Condition.INVALID_OPERAND, "/filter/name"),
                 Arguments.of("{\"age\": {\"$gt\": \"5\"}}", Condition.INVALID_OPERAND, "/filter/age/$gt"),
@@ -178,7 +290,6 @@ class TypedTest {
                 // What a typed attribute does not implement.
                 Arguments.of("{\"tags\": {\"$eq\": [\"calm\", \"indoor\"]}}", Condition.UNSUPPORTED_OPERATOR, "/filter/tags/$eq"),
                 Arguments.of("{\"shelter\": {\"$eq\": {\"name\": \"North\", \"city\": \"Athens\"}}}", Condition.UNSUPPORTED_OPERATOR, "/filter/shelter/$eq"),
-                Arguments.of("{\"shelter\": {\"$isNull\": true}}", Condition.UNSUPPORTED_OPERATOR, "/filter/shelter/$isNull"),
                 Arguments.of("{\"born\": {\"$startsWith\": \"2020\"}}", Condition.UNSUPPORTED_OPERATOR, "/filter/born/$startsWith"),
                 Arguments.of("{\"vaccinations\": {\"$some\": {\"$eq\": {\"vaccine\": \"rabies\"}}}}", Condition.UNSUPPORTED_OPERATOR,
                         "/filter/vaccinations/$some/$eq"),

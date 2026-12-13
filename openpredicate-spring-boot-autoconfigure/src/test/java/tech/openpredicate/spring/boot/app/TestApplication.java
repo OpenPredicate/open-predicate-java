@@ -44,6 +44,7 @@ public class TestApplication {
                 pet.setWeightKg(r.get("weightKg").asDouble());
                 pet.setNeutered(r.get("neutered").asBoolean());
                 pet.setMicrochip(r.hasNonNull("microchip") ? r.get("microchip").asString() : null);
+                pet.setMicrochipRecorded(r.has("microchip"));
                 List<String> tags = new ArrayList<>();
                 r.get("tags").forEach(t -> tags.add(t.asString()));
                 pet.setTags(tags);
