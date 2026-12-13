@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.data.jpa.domain.Specification;
 import tech.openpredicate.Condition;
 import tech.openpredicate.Problem;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Typed attributes of an entity mapped as an application would map it: an enum stored by name, a
@@ -38,6 +39,12 @@ class TypedTest {
             .absentWhenNull("microchip", "born", "vaccinations.boosterDue")
             .build();
 
+    /** The same, with a presence flag on microchip: Ada's is false over a stale value, Bruno's true over NULL. */
+    static final JpaBinding<Pet> FLAGGED = JpaBinding.builder(Pet.class)
+            .fields(PETS.fields().toArray(String[]::new))
+            .presence("microchip", "microchipRecorded")
+            .build();
+
     @BeforeAll
     static void load() {
         Postgres.transaction(em -> {
@@ -49,6 +56,7 @@ class TypedTest {
             ada.weightKg = new BigDecimal("4.2");
             ada.age = 5;
             ada.microchip = "CHIP-1";
+            ada.microchipRecorded = false;
             ada.shelter = new Pet.Shelter("North", "Athens");
             ada.owner = olga;
             ada.tags.addAll(List.of("calm", "indoor"));
@@ -60,6 +68,7 @@ class TypedTest {
             bruno.weightKg = new BigDecimal("22.5");
             bruno.age = 7;
             bruno.shelter = new Pet.Shelter("South", "Patras");
+            bruno.microchipRecorded = true;
             bruno.tags.add("loud");
             bruno.vaccinated("distemper", "2023-05-02T12:00:00Z", null);
             bruno.vaccinated("rabies", "2024-06-01T08:30:00Z", "2025-06-01");
@@ -201,6 +210,39 @@ class TypedTest {
     @MethodSource("absentWhenNull")
     void absentWhenNull(String filter, List<String> ids) {
         assertEquals(ids, search(filter, ABSENT));
+    }
+
+    static Stream<Arguments> flagged() {
+        return Stream.of(
+                Arguments.of("{\"microchip\": {\"$exists\": true}}", List.of("t2")),
+                Arguments.of("{\"microchip\": {\"$exists\": false}}", List.of("t1", "t3")),
+                Arguments.of("{\"microchip\": {\"$isNull\": true}}", List.of("t2")),
+                // A member the flag says is absent holds no value, whatever its column does.
+                Arguments.of("{\"microchip\": \"CHIP-1\"}", List.of()),
+                Arguments.of("{\"microchip\": {\"$like\": \"%\"}}", List.of()),
+                Arguments.of("{\"microchip\": {\"$ne\": \"CHIP-1\", \"$unknownAs\": true}}", List.of("t1", "t2", "t3")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("flagged")
+    void flagged(String filter, List<String> ids) {
+        assertEquals(ids, search(filter, FLAGGED));
+    }
+
+    @Test
+    void omitAbsentShowsTheRecordTheFilterSaw() {
+        JsonNode ada = Spec.parse("""
+                {"microchip": "CHIP-1", "microchipRecorded": false, "born": null,
+                 "vaccinations": [{"vaccine": "rabies", "boosterDue": null}, {"vaccine": "parvo", "boosterDue": "2025-01-01"}]}""");
+        assertEquals(Spec.parse("""
+                {"microchip": "CHIP-1", "microchipRecorded": false,
+                 "vaccinations": [{"vaccine": "rabies"}, {"vaccine": "parvo", "boosterDue": "2025-01-01"}]}"""),
+                ABSENT.omitAbsent(ada.deepCopy()));
+        assertEquals(Spec.parse("""
+                {"born": null, "vaccinations": [{"vaccine": "rabies", "boosterDue": null}, {"vaccine": "parvo", "boosterDue": "2025-01-01"}]}"""),
+                FLAGGED.omitAbsent(ada.deepCopy()));
+        JsonNode bruno = Spec.parse("{\"microchip\": null, \"microchipRecorded\": true}");
+        assertEquals(Spec.parse("{\"microchip\": null}"), FLAGGED.omitAbsent(bruno));
     }
 
     @Test

@@ -85,6 +85,9 @@ public class Pet {
     Integer age;
     String microchip;
 
+    /** Read only by TypedTest's flagged binding, in which Ada's microchip is a stale value of a member she lacks. */
+    Boolean microchipRecorded;
+
     @Embedded
     Shelter shelter;
 
