@@ -70,6 +70,7 @@ final class Records {
         t.weightKg = r.has("weightKg") ? r.get("weightKg").asDouble() : null;
         t.neutered = r.has("neutered") ? r.get("neutered").asBoolean() : null;
         t.microchip = text(r, "microchip");
+        t.microchipPresent = r.has("microchip");
         t.priceCents = r.has("priceCents") ? r.get("priceCents").asInt() : null;
         t.costCents = r.has("costCents") ? r.get("costCents").asLong() : null;
         t.rate = r.has("$rate") ? r.get("$rate").asInt() : null;

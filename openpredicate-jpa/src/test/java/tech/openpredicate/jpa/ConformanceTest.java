@@ -39,6 +39,8 @@ class ConformanceTest {
             .fields(FIELDS.stream().filter(f -> !f.equals("notes") && !f.startsWith("notes.")).toArray(String[]::new))
             .field("$$rate", "rate")
             .field("size\\.raw", "sizeRaw")
+            .absentWhenNull("species", "born", "shelter.capacity", "vaccinations.boosterDue", "$$rate", "size\\.raw")
+            .presence("microchip", "microchipPresent")
             .build();
 
     /**
@@ -49,15 +51,11 @@ class ConformanceTest {
 
     static final String NOTES = "notes is a string, a number, an array, an object, a boolean and null across the records: "
             + "no typed attribute holds it, so the typed binding does not expose it";
-    static final String EXISTS = "a typed attribute stores absent and null alike, so $exists cannot be answered (§4.2, "
-            + "open-predicate#61 reading 2)";
     static final String STRUCTURAL = "structural equality (§5.1) of an embeddable or a collection with an object or array operand "
             + "is not implemented for typed attributes";
 
     static final Map<String, Rejected> TYPED_REJECTS = Map.ofEntries(
-            Map.entry("c02", new Rejected(Condition.UNSUPPORTED_OPERATOR, "/filter/microchip/$exists", EXISTS)),
             Map.entry("c03", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
-            Map.entry("c04", new Rejected(Condition.UNSUPPORTED_OPERATOR, "/filter/shelter.capacity/$exists", EXISTS)),
             Map.entry("d05", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
             Map.entry("d06", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
             Map.entry("d07", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
@@ -70,18 +68,7 @@ class ConformanceTest {
             Map.entry("s05", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
             Map.entry("f09", new Rejected(Condition.INVALID_OPERAND, "/filter/vaccinations/$in/0",
                     "an array attribute can never hold the string \"rabies\"; the operand is rejected at the boundary (§4.3)")),
-            Map.entry("n05", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
-            Map.entry("b09", new Rejected(Condition.UNSUPPORTED_OPERATOR, "/filter/vaccinations/$some/boosterDue/$exists", EXISTS)),
-            Map.entry("b10", new Rejected(Condition.UNSUPPORTED_OPERATOR, "/filter/vaccinations/$some/boosterDue/$exists", EXISTS)));
-
-    /**
-     * The vectors whose answer depends on p03's microchip being absent rather than null. The typed
-     * store holds both as NULL, and reports NULL as null (§4.2 requires it to say which), so for
-     * the record as stored p03's microchip is null. These are the answers for that record.
-     */
-    static final Map<String, List<String>> TYPED_AS_STORED = Map.of(
-            "c01", List.of("p02", "p03", "p06"),
-            "c07", List.of("p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09", "p10"));
+            Map.entry("n05", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)));
 
     @BeforeAll
     static void load() {
@@ -131,8 +118,38 @@ class ConformanceTest {
             assertEquals(rejected.pointer(), problem.pointer());
             return;
         }
-        List<String> expected = TYPED_AS_STORED.getOrDefault(id, expected(vector));
-        assertEquals(expected, Postgres.ids(TypedRecord.class, OpenPredicateSpecifications.compile(vector.get("filter"), TYPED), null));
+        assertEquals(expected(vector), Postgres.ids(TypedRecord.class, OpenPredicateSpecifications.compile(vector.get("filter"), TYPED), null));
+    }
+
+    /**
+     * Presence beyond the vectors, through positions, flags and embeddables: the typed binding
+     * answers as the document does, which keeps absent and null apart by construction.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource
+    void presence(String filter) {
+        JsonNode parsed = Spec.parse(filter);
+        List<String> truth = Postgres.ids(DocRecord.class, OpenPredicateSpecifications.compile(parsed, DOCUMENT), "pets");
+        assertEquals(truth, Postgres.ids(TypedRecord.class, OpenPredicateSpecifications.compile(parsed, TYPED), null));
+    }
+
+    static Stream<String> presence() {
+        List<String> out = new ArrayList<>();
+        for (String path : List.of("microchip", "species", "born", "shelter.capacity", "shelter.city", "tags[0]", "tags[2]",
+                "vaccinations[1]", "vaccinations[1].boosterDue", "vaccinations[0].vaccine", "$$rate", "size\\\\.raw")) {
+            for (String constraint : List.of("{\"$exists\": true}", "{\"$exists\": false}", "{\"$isNull\": true}", "{\"$isNull\": false}",
+                    "null", "{\"$ne\": null, \"$unknownAs\": true}")) {
+                String one = "{\"" + path + "\": " + constraint + "}";
+                out.add(one);
+                out.add("{\"$not\": " + one + "}");
+            }
+        }
+        out.add("{\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$isNull\": false}}}}");
+        out.add("{\"vaccinations\": {\"$every\": {\"boosterDue\": {\"$exists\": true}}}}");
+        out.add("{\"microchip\": {\"$in\": [\"CHIP-001\", null]}}");
+        out.add("{\"$not\": {\"microchip\": {\"$nin\": [\"CHIP-001\", null]}}}");
+        out.add("{\"microchip\": {\"$like\": \"%\"}}");
+        return out.stream();
     }
 
     @Test
@@ -150,7 +167,6 @@ class ConformanceTest {
     void theExclusionsNameRealVectors() {
         Set<String> ids = vectors().map(a -> ((JsonNode) a.get()[1]).get("id").asString()).collect(Collectors.toCollection(TreeSet::new));
         assertTrue(ids.containsAll(TYPED_REJECTS.keySet()), TYPED_REJECTS.keySet() + " in " + ids);
-        assertTrue(ids.containsAll(TYPED_AS_STORED.keySet()));
     }
 
     @Test
