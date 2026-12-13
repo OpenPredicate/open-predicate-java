@@ -34,7 +34,11 @@ All of this is done. It is recorded here for whoever has to redo it.
 | --- | --- |
 | A Central Portal account, and the namespace `tech.openpredicate` verified by a DNS TXT record on `openpredicate.tech` | https://central.sonatype.com → Namespaces |
 | A Central Portal user token, as the repository secrets `CENTRAL_USERNAME` and `CENTRAL_TOKEN` | Central Portal → Account → Generate User Token |
-| A signing key ("OpenPredicate releases", ed25519), its public half on `keyserver.ubuntu.com`, as the secrets `GPG_PRIVATE_KEY` (ASCII-armored) and `GPG_PASSPHRASE` | `gpg --quick-gen-key`, then `gpg --keyserver keyserver.ubuntu.com --send-keys <fingerprint>` |
+| A signing key ("OpenPredicate releases (RSA)", RSA 4096, fingerprint `4DD5D11308D71E6175A8EEE5028F63554E7EB04C`), its public half on `keyserver.ubuntu.com` and `keys.openpgp.org`, as the secrets `GPG_PRIVATE_KEY` (ASCII-armored) and `GPG_PASSPHRASE` | `gpg --quick-gen-key "…" rsa4096 sign 3y`, then `gpg --keyserver <server> --send-keys <fingerprint>` |
+
+**The key must be RSA.** Central rejected every signature made with an ed25519 key ("Could not
+find a public key by the key fingerprint"), although the signatures verified and the key was on
+both keyservers.
 
 Signing uses the Bouncy Castle signer of `maven-gpg-plugin`, which reads the key from
 `MAVEN_GPG_KEY` and the passphrase from `MAVEN_GPG_PASSPHRASE`, so the runner needs no keyring.
@@ -48,5 +52,5 @@ both Central secrets.
 ## Checking a release
 
 ```bash
-curl -sI https://repo1.maven.org/maven2/tech/openpredicate/openpredicate-core/0.2.0/openpredicate-core-0.2.0.pom
+curl -sI https://repo1.maven.org/maven2/tech/openpredicate/openpredicate-core/0.2.0/openpredicate-core-0.2.0.pom   # 200 once it is live
 ```
