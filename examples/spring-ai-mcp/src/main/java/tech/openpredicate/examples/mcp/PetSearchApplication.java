@@ -1,5 +1,6 @@
 package tech.openpredicate.examples.mcp;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
 import java.io.IOException;
@@ -10,6 +11,7 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.ai.mcp.customizer.McpServerCustomizer;
+import org.springframework.ai.util.JacksonUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.SpringApplication;
@@ -19,7 +21,10 @@ import org.springframework.core.io.Resource;
 import tech.openpredicate.StrictJson;
 import tech.openpredicate.schema.FilterSchemaOptions;
 import tech.openpredicate.spring.boot.SearchResource;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * An MCP server whose {@code search_pets} tool takes an OpenPredicate filter: the Spring AI
@@ -71,6 +76,25 @@ public class PetSearchApplication {
     @Bean
     McpServerCustomizer<McpServer.SyncSpecification<?>> theToolValidatesItsArguments() {
         return server -> server.validateToolInputs(false);
+    }
+
+    /**
+     * Spring AI's MCP transport reads requests with a mapper whose default inclusion is NON_NULL
+     * for values and contents alike, so a null inside a map is dropped when the request's params
+     * become the tool's arguments: {@code {"microchip": null, "name": "Ada"}} reaches the tool as
+     * {@code {"name": "Ada"}}, a broader filter, with no error. This one is the same mapper, but
+     * keeps the contents of a map: a record's null components are still left out of what the
+     * server writes, and a null in the arguments arrives as null.
+     */
+    @Bean
+    JsonMapper mcpServerJsonMapper() {
+        return JsonMapper.builder()
+                .enable(DeserializationFeature.ACCEPT_EMPTY_STRING_AS_NULL_OBJECT)
+                .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
+                .addModules(JacksonUtils.instantiateAvailableModules())
+                .changeDefaultPropertyInclusion(inclusion -> JsonInclude.Value.construct(JsonInclude.Include.NON_NULL,
+                        JsonInclude.Include.ALWAYS))
+                .build();
     }
 
     /** The eight pets of the specification's examples/mcp-server/pets.mjs. */

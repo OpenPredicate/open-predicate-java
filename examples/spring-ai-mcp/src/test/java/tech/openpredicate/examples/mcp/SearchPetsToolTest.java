@@ -121,9 +121,18 @@ class SearchPetsToolTest {
         assertThat(unrecorded.get(0).has("microchip")).isFalse();
         assertThat(unrecorded.get(0).has("microchipRecorded")).isFalse();
         List<JsonNode> none = found(call("""
-                {"microchip": null}"""));
+                {"microchip": {"$isNull": true}}"""));
         assertThat(names(none)).containsExactly("Otto", "Rex");
         assertThat(none.get(0).get("microchip").isNull()).isTrue();
+    }
+
+    @Test
+    void aNullInTheArgumentsArrivesAsNull() {
+        // Spring AI's own mapper would drop it, and {"microchip": null, "species": "dog"} would be every dog.
+        assertThat(names(found(call("""
+                {"microchip": null, "species": "dog"}""")))).containsExactly("Rex");
+        assertThat(names(found(call("""
+                {"microchip": {"$in": [null, "CHIP-0001"]}}""")))).containsExactly("Ada", "Otto", "Rex");
     }
 
     @ParameterizedTest(name = "{0} is {1} at {2}")
