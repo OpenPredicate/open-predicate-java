@@ -77,7 +77,7 @@ own takes its place.
 **A null in the arguments stays null.** Spring AI reads MCP requests with a mapper that leaves
 out nulls inside maps as well as null fields, so `{"microchip": null, "species": "dog"}` would
 reach the tool as `{"species": "dog"}`: a broader filter, and no error to say so. The example
-declares its own `mcpServerJsonMapper` bean, the same mapper except that a map keeps its nulls.
+changes Spring AI's `mcpServerJsonMapper`, in a `BeanPostProcessor`, so that a map keeps its nulls.
 
 `SearchPetsToolTest` drives the server over HTTP with the MCP Java SDK's client and checks all
 four: the schema, the two matching calls and four rejections of open-predicate-python's demo, and

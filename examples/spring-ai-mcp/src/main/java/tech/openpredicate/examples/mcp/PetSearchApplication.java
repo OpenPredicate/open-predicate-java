@@ -11,8 +11,8 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.ai.mcp.customizer.McpServerCustomizer;
-import org.springframework.ai.util.JacksonUtils;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -21,9 +21,7 @@ import org.springframework.core.io.Resource;
 import tech.openpredicate.StrictJson;
 import tech.openpredicate.schema.FilterSchemaOptions;
 import tech.openpredicate.spring.boot.SearchResource;
-import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -79,22 +77,26 @@ public class PetSearchApplication {
     }
 
     /**
-     * Spring AI's MCP transport reads requests with a mapper whose default inclusion is NON_NULL
-     * for values and contents alike, so a null inside a map is dropped when the request's params
-     * become the tool's arguments: {@code {"microchip": null, "name": "Ada"}} reaches the tool as
-     * {@code {"name": "Ada"}}, a broader filter, with no error. This one is the same mapper, but
-     * keeps the contents of a map: a record's null components are still left out of what the
-     * server writes, and a null in the arguments arrives as null.
+     * Spring AI reads MCP requests with its {@code mcpServerJsonMapper}, whose default inclusion
+     * is NON_NULL for values and for contents alike, so a null inside a map is dropped when the
+     * request's params become the tool's arguments: {@code {"microchip": null, "species": "dog"}}
+     * reaches the tool as {@code {"species": "dog"}}, a broader filter, with no error. This keeps
+     * that mapper as it is, except that a map keeps its nulls. (Declaring a {@code JsonMapper}
+     * bean instead would make Spring Boot leave out its own.)
      */
     @Bean
-    JsonMapper mcpServerJsonMapper() {
-        return JsonMapper.builder()
-                .enable(DeserializationFeature.ACCEPT_EMPTY_STRING_AS_NULL_OBJECT)
-                .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
-                .addModules(JacksonUtils.instantiateAvailableModules())
-                .changeDefaultPropertyInclusion(inclusion -> JsonInclude.Value.construct(JsonInclude.Include.NON_NULL,
-                        JsonInclude.Include.ALWAYS))
-                .build();
+    static BeanPostProcessor keepNullsInToolArguments() {
+        return new BeanPostProcessor() {
+            @Override
+            public Object postProcessAfterInitialization(Object bean, String name) {
+                if (name.equals("mcpServerJsonMapper") && bean instanceof JsonMapper mapper) {
+                    return mapper.rebuild()
+                            .changeDefaultPropertyInclusion(inclusion -> inclusion.withContentInclusion(JsonInclude.Include.ALWAYS))
+                            .build();
+                }
+                return bean;
+            }
+        };
     }
 
     /** The eight pets of the specification's examples/mcp-server/pets.mjs. */
