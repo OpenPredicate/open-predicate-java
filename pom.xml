@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd"
+         child.project.url.inherit.append.path="false">
   <modelVersion>4.0.0</modelVersion>
 
   <groupId>tech.openpredicate</groupId>
   <artifactId>openpredicate-parent</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.1.0</version>
   <packaging>pom</packaging>
 
   <name>OpenPredicate for Java</name>
@@ -17,10 +18,23 @@
       <url>https://opensource.org/license/mit</url>
     </license>
   </licenses>
-  <scm>
+  <developers>
+    <developer>
+      <id>christosgkoros</id>
+      <name>Christos Gkoros</name>
+      <url>https://github.com/christosgkoros</url>
+    </developer>
+  </developers>
+  <!-- Modules keep these as written, rather than appending their artifactId. -->
+  <scm child.scm.connection.inherit.append.path="false" child.scm.developerConnection.inherit.append.path="false" child.scm.url.inherit.append.path="false">
     <url>https://github.com/OpenPredicate/open-predicate-java</url>
     <connection>scm:git:https://github.com/OpenPredicate/open-predicate-java.git</connection>
+    <developerConnection>scm:git:https://github.com/OpenPredicate/open-predicate-java.git</developerConnection>
   </scm>
+  <issueManagement>
+    <system>GitHub</system>
+    <url>https://github.com/OpenPredicate/open-predicate-java/issues</url>
+  </issueManagement>
 
   <modules>
     <module>openpredicate-core</module>
@@ -81,4 +95,79 @@
       </plugins>
     </pluginManagement>
   </build>
+
+  <profiles>
+    <!--
+      What Maven Central requires of a release: a sources jar, a javadoc jar, and a signature on
+      every file. .github/workflows/release.yml runs it; see RELEASING.md. The signer is Bouncy
+      Castle, which reads the key from MAVEN_GPG_KEY and its passphrase from MAVEN_GPG_PASSPHRASE,
+      so no gpg binary or keyring is involved.
+    -->
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.3.1</version>
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <goals>
+                  <goal>jar-no-fork</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.12.0</version>
+            <configuration>
+              <doclint>all,-missing</doclint>
+              <quiet>true</quiet>
+            </configuration>
+            <executions>
+              <execution>
+                <id>attach-javadocs</id>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.8</version>
+            <configuration>
+              <signer>bc</signer>
+            </configuration>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <goals>
+                  <goal>sign</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <!-- The server id whose credentials setup-java writes into settings.xml. -->
+              <publishingServerId>central</publishingServerId>
+              <!-- Central validates the bundle before publishing it; a bundle it rejects is not published. -->
+              <autoPublish>true</autoPublish>
+              <waitUntil>published</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

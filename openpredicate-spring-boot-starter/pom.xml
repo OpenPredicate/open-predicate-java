@@ -5,7 +5,7 @@
   <parent>
     <groupId>tech.openpredicate</groupId>
     <artifactId>openpredicate-parent</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
   </parent>
 
   <artifactId>openpredicate-spring-boot-starter</artifactId>
@@ -27,4 +27,51 @@
       <artifactId>spring-boot-starter-webmvc</artifactId>
     </dependency>
   </dependencies>
+
+  <profiles>
+    <!--
+      Maven Central requires a sources and a javadoc jar beside every jar. A starter has no sources,
+      so the source and javadoc plugins would make neither: both jars hold a README instead.
+    -->
+    <profile>
+      <id>release</id>
+      <properties>
+        <maven.source.skip>true</maven.source.skip>
+        <maven.javadoc.skip>true</maven.javadoc.skip>
+      </properties>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-jar-plugin</artifactId>
+            <version>3.4.2</version>
+            <executions>
+              <execution>
+                <id>sources-readme</id>
+                <phase>package</phase>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+                <configuration>
+                  <classifier>sources</classifier>
+                  <classesDirectory>${project.basedir}/src/release</classesDirectory>
+                </configuration>
+              </execution>
+              <execution>
+                <id>javadoc-readme</id>
+                <phase>package</phase>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+                <configuration>
+                  <classifier>javadoc</classifier>
+                  <classesDirectory>${project.basedir}/src/release</classesDirectory>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>
