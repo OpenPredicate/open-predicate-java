@@ -43,7 +43,10 @@ public class PetSearchApplication {
     SearchResource<Pet> pets(@Value("classpath:pet.schema.json") Resource petSchema) {
         return SearchResource.builder("pets", Pet.class)
                 .binding(b -> b.fields("id", "name", "species", "status", "born", "weightKg", "neutered",
-                        "microchip", "tags", "shelter.*", "vaccinations.*"))
+                                "microchip", "tags", "shelter.*", "vaccinations.*")
+                        // §4.2: a pet with a null microchip has none; one without the member has none recorded.
+                        .presence("microchip", "microchipRecorded")
+                        .absentWhenNull("vaccinations.boosterDue"))
                 .resourceSchema(read(petSchema), FilterSchemaOptions.builder()
                         .id("https://api.example.com/schemas/pet.filter.json")
                         .build())
@@ -91,6 +94,7 @@ public class PetSearchApplication {
                 pet.setWeightKg(r.get("weightKg").asDouble());
                 pet.setNeutered(r.get("neutered").asBoolean());
                 pet.setMicrochip(r.hasNonNull("microchip") ? r.get("microchip").asString() : null);
+                pet.setMicrochipRecorded(r.has("microchip"));
                 List<String> tags = new ArrayList<>();
                 r.get("tags").forEach(t -> tags.add(t.asString()));
                 pet.setTags(tags);

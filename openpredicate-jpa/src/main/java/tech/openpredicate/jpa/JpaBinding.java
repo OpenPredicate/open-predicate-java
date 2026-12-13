@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What a filter may name, and where each path is stored. Immutable and thread-safe.
@@ -162,8 +164,9 @@ public final class JpaBinding<T> {
                             + "\", is not a boolean attribute beside it");
                 }
             }
-            String form = Paths.keyForm(segments);
-            absences.put(form, new Absence(form, String.join(".", Paths.keys(attribute.segments())), flag));
+            // Keyed by the attribute: how a column stores absence is the column's, whatever path names it.
+            String stored = String.join(".", Paths.keys(attribute.segments()));
+            absences.put(stored, new Absence(Paths.keyForm(segments), stored, flag));
         }
         this.absences = Collections.unmodifiableMap(absences);
     }
@@ -219,9 +222,53 @@ public final class JpaBinding<T> {
         return List.copyOf(absences.values());
     }
 
+    /**
+     * Leaves out of {@code entity}, an entity as Jackson writes it, each member the binding stores
+     * as absent, and each presence flag, so that what a client is shown is the record the filter
+     * was evaluated against (§4.2): a NULL that is absent is no member, not {@code null}. Changes
+     * {@code entity} in place and returns it.
+     */
+    public JsonNode omitAbsent(JsonNode entity) {
+        for (Absence absence : absences.values()) {
+            omit(entity, absence.attributePath().split("\\."), 0, absence.flag());
+        }
+        return entity;
+    }
+
+    private static void omit(JsonNode node, String[] keys, int i, String flag) {
+        if (node.isArray()) {
+            node.forEach(element -> omit(element, keys, i, flag));
+            return;
+        }
+        if (!(node instanceof ObjectNode object)) {
+            return;
+        }
+        if (i < keys.length - 1) {
+            JsonNode next = object.get(keys[i]);
+            if (next != null) {
+                omit(next, keys, i + 1, flag);
+            }
+            return;
+        }
+        if (flag == null) {
+            JsonNode value = object.get(keys[i]);
+            if (value != null && value.isNull()) {
+                object.remove(keys[i]);
+            }
+            return;
+        }
+        JsonNode present = object.remove(flag);
+        if (present != null && !(present.isBoolean() && present.booleanValue())) {
+            object.remove(keys[i]);
+        }
+    }
+
     /** How the record path {@code segments} (keys and positions) stores absence, or null for NULL is null. */
     Absence absence(List<Object> segments) {
-        return absences.isEmpty() ? null : absences.get(Paths.keyForm(segments));
+        if (absences.isEmpty() || !(locate(segments) instanceof Attribute attribute)) {
+            return null;
+        }
+        return absences.get(String.join(".", Paths.keys(attribute.segments())));
     }
 
     /** Whether a filter may name the path {@code segments}, from the record (§3.5). */

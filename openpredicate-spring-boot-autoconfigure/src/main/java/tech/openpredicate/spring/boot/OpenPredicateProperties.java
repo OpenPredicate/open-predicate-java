@@ -18,6 +18,9 @@ import org.springframework.core.io.Resource;
  *       fields: [name, status, tags, shelter.*]
  *       attributes:
  *         "[city]": shelter.city        # a filter path mapped to another attribute
+ *       absent-when-null: [vaccinations.boosterDue]   # NULL means the record has no such member
+ *       presence:
+ *         "[microchip]": microchipRecorded            # a boolean beside it says whether it has one
  *       resource-schema: classpath:pet.schema.json   # generates the filter schema and capabilities
  *       endpoint:
  *         path: /pets/search            # opt-in: no path, no endpoint
@@ -46,6 +49,12 @@ public class OpenPredicateProperties {
 
         /** Filter paths mapped to differently named attribute paths. */
         private Map<String, String> attributes = new LinkedHashMap<>();
+
+        /** Basic attributes whose NULL means the record has no such member (§4.2). Otherwise NULL is null. */
+        private List<String> absentWhenNull = new ArrayList<>();
+
+        /** Basic attributes mapped to a Boolean attribute beside them that is true when the record has the member (§4.2). */
+        private Map<String, String> presence = new LinkedHashMap<>();
 
         /** A jsonb attribute holding a JSON document, for paths that are not entity attributes. */
         private String document;
@@ -90,6 +99,22 @@ public class OpenPredicateProperties {
 
         public void setAttributes(Map<String, String> attributes) {
             this.attributes = attributes;
+        }
+
+        public List<String> getAbsentWhenNull() {
+            return absentWhenNull;
+        }
+
+        public void setAbsentWhenNull(List<String> absentWhenNull) {
+            this.absentWhenNull = absentWhenNull;
+        }
+
+        public Map<String, String> getPresence() {
+            return presence;
+        }
+
+        public void setPresence(Map<String, String> presence) {
+            this.presence = presence;
         }
 
         public String getDocument() {

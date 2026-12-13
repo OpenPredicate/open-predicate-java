@@ -3,7 +3,9 @@ package tech.openpredicate.spring.boot;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -37,6 +39,8 @@ import tech.openpredicate.spring.boot.app.TestApplication;
     "openpredicate.resources.pets.entity=tech.openpredicate.spring.boot.app.Pet",
     "openpredicate.resources.pets.fields=id,name,species,status,born,weightKg,neutered,microchip,tags,shelter.*,vaccinations.*",
     "openpredicate.resources.pets.endpoint.path=/pets/search",
+    "openpredicate.resources.pets.absent-when-null=vaccinations.boosterDue",
+    "openpredicate.resources.pets.presence[microchip]=microchipRecorded",
     "spring.jpa.hibernate.ddl-auto=create-drop",
 })
 @AutoConfigureMockMvc
@@ -145,9 +149,22 @@ class SearchEndpointTest {
     }
 
     @Test
-    void aTypedColumnRejectsExistsRatherThanGuessing() throws Exception {
-        // pet.schema.json allows $exists on microchip, but a column stores absent and null alike (§4.2).
-        rejected("{\"filter\": {\"microchip\": {\"$exists\": false}}}", "unsupported-operator", "/filter/microchip/$exists");
+    void existsIsAnsweredFromHowEachColumnStoresAbsence() throws Exception {
+        // Rex and Otto have no microchip (null); Juno's is not recorded (absent). A flag keeps them apart (§4.2).
+        search("{\"filter\": {\"microchip\": {\"$exists\": false}}}", "?sort=name")
+                .andExpect(jsonPath("$.data[*].name", contains("Juno")))
+                .andExpect(jsonPath("$.data[0].microchip").doesNotExist())
+                .andExpect(jsonPath("$.data[0].microchipRecorded").doesNotExist());
+        search("{\"filter\": {\"microchip\": null}}", "?sort=name")
+                .andExpect(jsonPath("$.data[*].name", contains("Otto", "Rex")))
+                .andExpect(jsonPath("$.data[0].microchip").value(nullValue()));
+        // A booster that is NULL is one the vaccination does not have.
+        search("{\"filter\": {\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$exists\": false}}}}}")
+                .andExpect(jsonPath("$.data[*].name", contains("Rex")))
+                .andExpect(jsonPath("$.data[0].vaccinations", hasSize(2)))
+                .andExpect(jsonPath("$.data[0].vaccinations[*].boosterDue", hasSize(1)));
+        search("{\"filter\": {\"vaccinations\": {\"$some\": {\"boosterDue\": null}}}}")
+                .andExpect(jsonPath("$.data").isEmpty());
     }
 
     @Test

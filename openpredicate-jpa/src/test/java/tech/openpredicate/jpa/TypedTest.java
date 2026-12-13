@@ -247,7 +247,6 @@ class TypedTest {
                 // What a typed attribute does not implement.
                 Arguments.of("{\"tags\": {\"$eq\": [\"calm\", \"indoor\"]}}", Condition.UNSUPPORTED_OPERATOR, "/filter/tags/$eq"),
                 Arguments.of("{\"shelter\": {\"$eq\": {\"name\": \"North\", \"city\": \"Athens\"}}}", Condition.UNSUPPORTED_OPERATOR, "/filter/shelter/$eq"),
-                Arguments.of("{\"shelter\": {\"$isNull\": true}}", Condition.UNSUPPORTED_OPERATOR, "/filter/shelter/$isNull"),
                 Arguments.of("{\"born\": {\"$startsWith\": \"2020\"}}", Condition.UNSUPPORTED_OPERATOR, "/filter/born/$startsWith"),
                 Arguments.of("{\"vaccinations\": {\"$some\": {\"$eq\": {\"vaccine\": \"rabies\"}}}}", Condition.UNSUPPORTED_OPERATOR,
                         "/filter/vaccinations/$some/$eq"),

@@ -96,16 +96,30 @@ basic attributes, embeddables and associations to one entity (left joins), lists
 collections for `$some`, `$every`, `$hasAll` and `$size`, each quantifier its own correlated
 `EXISTS` (§5.9). `String` and enums (by `name()`) are strings; `LocalDate`, `OffsetDateTime` and
 `Instant` are RFC 3339 strings, parsed into the attribute's type and compared chronologically;
-the numeric types are numbers; `Boolean` is a boolean. A column stores absent and null alike, so
-a typed attribute **reports NULL as null** (§4.2): `$isNull` is `IS NULL`, and `$exists` is
-rejected as `unsupported-operator`. A collection is never null: a record without one has an empty
-array. An operand of a class the attribute can never hold, a name that is not one of an enum's
-constants and a date that is not a date are `invalid-operand` (§4.3).
+the numeric types are numbers; `Boolean` is a boolean. A collection is never null: a record
+without one has an empty array. An operand of a class the attribute can never hold, a name that is
+not one of an enum's constants and a date that is not a date are `invalid-operand` (§4.3).
+
+**Absent and null.** A record can lack a member or hold `null` in it (§4.2), and a column has one
+NULL for both, so each typed basic attribute says which one its NULL is, and `$exists` is answered
+from that:
+
+| Binding | NULL is | `$exists` | `$isNull: true` |
+| --- | --- | --- | --- |
+| (default) | null | TRUE wherever the path reaches | `IS NULL` |
+| `.absentWhenNull("vaccinations.boosterDue")` | absent | `IS NOT NULL` | never TRUE |
+| `.presence("microchip", "microchipRecorded")` | null when the `Boolean` beside it is true, absent otherwise | the flag | `IS NULL` where the flag is true |
+
+A path through an embeddable or an association that is null, or a position a list does not have,
+reaches nothing (§3.4): `$exists` is FALSE there and every comparison UNKNOWN. An element of a
+collection is always there. `binding.omitAbsent(json)` leaves absent members and flags out of an
+entity as Jackson writes it, so that a response shows the record the filter was evaluated against;
+the starter's endpoint does this.
 
 **A JSON document.** `.document("doc")` names a `jsonb` attribute holding the record
 (`@JdbcTypeCode(SqlTypes.JSON) @Column(columnDefinition = "jsonb")`). Every allowed path that is
 not a typed attribute is read from it with PostgreSQL's `jsonb` operators, which keep missing and
-null apart, compare structurally (§5.1), and let `$exists` be answered. Typed attributes and a
+null apart without configuration and compare structurally (§5.1). Typed attributes and a
 document can be mixed: promote the paths you index to columns, and keep the rest in the document.
 
 **Safety.** Every operand and every JSON path segment is a bound parameter (§7); a path is
@@ -115,9 +129,10 @@ PostgreSQL: it refuses to run on another database (its string order is `COLLATE 
 `hibernate.criteria.value_handling_mode=inline`, which would write operands into the SQL.
 
 The conformance vectors of all four profiles pass through a document binding and a hybrid one.
-A typed-only binding passes the rest, and rejects the ones it cannot answer with the right
-problem: `$exists`, a field whose type differs between records, and structural equality of an
-embeddable or a collection (see `ConformanceTest`).
+A typed-only binding, with `absentWhenNull` on the members some records lack and a presence flag
+on `microchip` (null in two records, absent in a third), passes the rest, and rejects with the
+right problem the ones no typed attribute can hold: a field whose type differs between records,
+and structural equality of an embeddable or a collection (see `ConformanceTest`).
 
 ## Spring Boot
 
@@ -139,6 +154,9 @@ openpredicate:
       fields: [id, name, species, status, born, tags, shelter.*, vaccinations.*]
       attributes:
         "[city]": shelter.city                # a filter path mapped to another attribute
+      absent-when-null: [vaccinations.boosterDue]   # NULL is a member the record lacks (§4.2)
+      presence:
+        "[microchip]": microchipRecorded      # a Boolean beside it says whether the member is there
       resource-schema: classpath:pet.schema.json
       endpoint:
         path: /pets/search                    # opt-in; without a path there is no endpoint
@@ -168,7 +186,7 @@ The endpoint, when a resource declares a path:
 It is cautious by default:
 - **Responses are projected.** Each record carries `id` and the first segment of each allowlisted
   path, and nothing else, so a field the binding keeps private isn't returned (`response-fields`
-  overrides this).
+  overrides this). A member the binding stores as absent is left out, and a null shown as `null`.
 - **Sorting is allowlisted too.** Only fields that map to a single attribute can be sorted on;
   sorting by any other attribute would leak its order one comparison at a time.
 - **A missing filter is no restriction; `{"filter": {}}` is `malformed-query`,** as the grammar says.
