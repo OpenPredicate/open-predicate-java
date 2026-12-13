@@ -34,3 +34,25 @@ jobs:
       - run: ./mvnw -B verify
         env:
           OPENPREDICATE_SPEC: ${{ github.workspace }}/spec
+
+  # What a release builds, short of signing and uploading: the sources and javadoc jars, which a
+  # javadoc error would otherwise break only on release day.
+  release-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: ./mvnw -B -P release -DskipTests -Dgpg.skip=true package -pl '!examples/spring-ai-mcp'
+      - name: Every published module has its jar, sources jar and javadoc jar
+        run: |
+          version="$(./mvnw -B -q -N help:evaluate -Dexpression=project.version -DforceStdout)"
+          for m in openpredicate-core openpredicate-jpa openpredicate-spring-boot-autoconfigure openpredicate-spring-boot-starter; do
+            for c in "" -sources -javadoc; do
+              f="$m/target/$m-$version$c.jar"
+              [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }
+            done
+          done
