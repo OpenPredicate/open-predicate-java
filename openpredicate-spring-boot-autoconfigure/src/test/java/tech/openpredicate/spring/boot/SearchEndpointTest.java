@@ -163,9 +163,9 @@ class SearchEndpointTest {
                 .andExpect(jsonPath("$.data[*].name", contains("Rex")))
                 .andExpect(jsonPath("$.data[0].vaccinations", hasSize(2)))
                 .andExpect(jsonPath("$.data[0].vaccinations[*].boosterDue", hasSize(1)));
-        search("{\"filter\": {\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$isNull\": true}}}}}")
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data").isEmpty());
+        // The schema, generated from a boosterDue that is never null, does not offer $isNull on it.
+        rejected("{\"filter\": {\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$isNull\": true}}}}}", "unsupported-operator",
+                "/filter/vaccinations/$some/boosterDue/$isNull");
     }
 
     @Test
