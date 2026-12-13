@@ -163,7 +163,8 @@ class SearchEndpointTest {
                 .andExpect(jsonPath("$.data[*].name", contains("Rex")))
                 .andExpect(jsonPath("$.data[0].vaccinations", hasSize(2)))
                 .andExpect(jsonPath("$.data[0].vaccinations[*].boosterDue", hasSize(1)));
-        search("{\"filter\": {\"vaccinations\": {\"$some\": {\"boosterDue\": null}}}}")
+        search("{\"filter\": {\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$isNull\": true}}}}}")
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data").isEmpty());
     }
 
