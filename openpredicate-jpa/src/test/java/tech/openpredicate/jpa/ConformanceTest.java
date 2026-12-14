@@ -61,6 +61,8 @@ class ConformanceTest {
             Map.entry("d07", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
             Map.entry("d08", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
             Map.entry("d09", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
+            Map.entry("q08", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
+            Map.entry("q10", new Rejected(Condition.UNKNOWN_FIELD, "/filter/notes", NOTES)),
             Map.entry("s01", new Rejected(Condition.UNSUPPORTED_OPERATOR, "/filter/shelter/$eq", STRUCTURAL)),
             Map.entry("s02", new Rejected(Condition.UNSUPPORTED_OPERATOR, "/filter/tags/$eq", STRUCTURAL)),
             Map.entry("s03", new Rejected(Condition.UNSUPPORTED_OPERATOR, "/filter/tags/$in/0", STRUCTURAL)),
