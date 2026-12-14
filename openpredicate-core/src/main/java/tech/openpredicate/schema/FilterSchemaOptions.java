@@ -328,7 +328,7 @@ public final class FilterSchemaOptions {
             return this;
         }
 
-        /** The profiles offered; default core, strings, ranges, collections. Core is mandatory. */
+        /** The profiles offered; default core, strings, ranges, collections. Every profile is optional, core included (SPEC §2.1). */
         public Builder profiles(List<String> profiles) {
             this.profiles = copy(profiles);
             return this;
