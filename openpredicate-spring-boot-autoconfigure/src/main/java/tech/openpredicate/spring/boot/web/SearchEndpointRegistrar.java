@@ -2,6 +2,8 @@ package tech.openpredicate.spring.boot.web;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.context.ApplicationContext;
@@ -12,6 +14,7 @@ import org.springframework.http.MediaType;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tech.openpredicate.StrictJson;
@@ -66,14 +69,17 @@ public final class SearchEndpointRegistrar implements SmartInitializingSingleton
         RequestMappingInfo.BuilderConfiguration options = mapping.getBuilderConfiguration();
         try {
             Method search = SearchEndpoint.class.getMethod("search", HttpServletRequest.class, Pageable.class);
-            Method capabilities = SearchEndpoint.class.getMethod("capabilities");
+            Method capabilities = SearchEndpoint.class.getMethod("capabilities", WebRequest.class);
             Method filterSchema = SearchEndpoint.class.getMethod("filterSchema");
             mapping.registerMapping(RequestMappingInfo.paths(path).methods(RequestMethod.POST)
                     .produces(MediaType.APPLICATION_JSON_VALUE).options(options).build(), endpoint, search);
-            mapping.registerMapping(RequestMappingInfo.paths(path + "/capabilities").methods(RequestMethod.GET)
-                    .options(options).build(), endpoint, capabilities);
-            mapping.registerMapping(RequestMappingInfo.paths(path + "/filter-schema").methods(RequestMethod.GET)
-                    .options(options).build(), endpoint, filterSchema);
+            List<String> documents = new ArrayList<>(List.of(endpoint.capabilitiesPath(), endpoint.filterSchemaPath()));
+            documents.addAll(endpoint.legacyPaths());
+            for (String document : documents) {
+                Method handler = document.endsWith("/capabilities") ? capabilities : filterSchema;
+                mapping.registerMapping(RequestMappingInfo.paths(document).methods(RequestMethod.GET, RequestMethod.HEAD)
+                        .options(options).build(), endpoint, handler);
+            }
         } catch (NoSuchMethodException error) {
             throw new IllegalStateException(error);
         }

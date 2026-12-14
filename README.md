@@ -191,9 +191,14 @@ The endpoint, when a resource declares a path:
 
 | Request | Response |
 | --- | --- |
-| `POST /pets/search?page=0&size=20&sort=name` | `{"data": [...], "page": {...}}`, with a `describedby` link |
-| `GET /pets/search/capabilities` | the §2.2 capability document |
-| `GET /pets/search/filter-schema` | the generated filter schema |
+| `POST /pets/search?page=0&size=20&sort=name` | `{"data": [...], "page": {...}}`, with a `describedby` link, which a 400 carries too |
+| `GET /pets/capabilities` | the §2.2 capability document, with an `ETag`. A matching `If-None-Match` gets a 304 |
+| `GET /pets/filter-schema` | the generated filter schema |
+
+SPEC.md §2.2 requires the capability document, and places it at the collection's path with
+`/capabilities` appended. The collection is the endpoint path without a trailing `/search`. 0.1.0
+served both documents under the endpoint path, at `/pets/search/capabilities` and
+`/pets/search/filter-schema`. Those paths still answer, and will go before 1.0.
 
 It is cautious by default:
 - **Responses are projected.** Each record carries `id` and the first segment of each allowlisted
