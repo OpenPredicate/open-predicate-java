@@ -218,7 +218,9 @@ public final class FilterSchemaGenerator {
 
     static Info classify(JsonNode schema) {
         List<JsonNode> types = typesOf(schema);
-        boolean nullable = types.stream().anyMatch(t -> isString(t, "null"));
+        // A closed domain that leaves null out cannot hold null, whatever "type" says.
+        ArrayNode consts = domainValues(schema);
+        boolean nullable = types.stream().anyMatch(t -> isString(t, "null")) && (consts == null || any(consts, JsonNode::isNull));
         List<JsonNode> nonNull = types.stream().filter(t -> !isString(t, "null")).toList();
         if (nonNull.isEmpty()) {
             return new Info("unknown", nullable, nonNull);
@@ -304,6 +306,7 @@ public final class FilterSchemaGenerator {
         String itemDef;
         String constraintDef;
         ObjectNode elementTarget;
+        boolean elementTried;
         List<String> operators;
 
         Field(String path, JsonNode schema, Info info, boolean present, JsonNode ext, String kind) {
@@ -345,7 +348,7 @@ public final class FilterSchemaGenerator {
             this.grammar = options.grammar != null ? options.grammar : GRAMMAR;
             this.profiles = options.profiles != null ? options.profiles : DEFAULT_PROFILES;
 
-            if (truthyText(options.descriptions) && !MODES.contains(options.descriptions)) {
+            if (options.descriptions != null && !MODES.contains(options.descriptions)) {
                 throw new IllegalArgumentException("--descriptions must be one of " + String.join(", ", MODES));
             }
             List<String> known = keys(get(grammar, "x-profiles"));
@@ -359,6 +362,9 @@ public final class FilterSchemaGenerator {
             }
             if (options.maxFilterDepth != null && options.maxFilterDepth < 1) {
                 throw new IllegalArgumentException("--max-filter-depth must be an integer of 1 or more, got " + options.maxFilterDepth);
+            }
+            if (options.maxDepth != null && options.maxDepth < 0) {
+                throw new IllegalArgumentException("--max-depth must be an integer of 0 or more, got " + options.maxDepth);
             }
 
             Selection selection = selectOperators(options);
@@ -482,7 +488,7 @@ public final class FilterSchemaGenerator {
             Map<String, JsonNode> given = options.limits != null ? options.limits : Map.of();
             for (Map.Entry<String, JsonNode> e : given.entrySet()) {
                 String key = e.getKey();
-                if (!DEFAULT_LIMITS.containsKey(key) && !Js.OBJECT_PROTOTYPE.contains(key)) {
+                if (!DEFAULT_LIMITS.containsKey(key)) {
                     throw new IllegalArgumentException("unknown limit \"" + key + "\"; --limits takes "
                             + String.join(", ", DEFAULT_LIMITS.keySet()));
                 }
@@ -568,13 +574,13 @@ public final class FilterSchemaGenerator {
                 }
                 merged.set("properties", properties);
                 JsonNode required = get(b, "required");
-                if (truthy(required)) {
+                if (required != null && required.isArray()) {
                     List<JsonNode> union = new ArrayList<>();
                     for (JsonNode r : Js.iterate(required)) {
                         addUnique(union, r);
                     }
                     JsonNode mine = get(merged, "required");
-                    for (JsonNode r : nullish(mine) ? List.<JsonNode>of() : Js.iterate(mine)) {
+                    for (JsonNode r : mine != null && mine.isArray() ? Js.iterate(mine) : List.<JsonNode>of()) {
                         addUnique(union, r);
                     }
                     merged.set("required", Js.array(union));
@@ -609,7 +615,8 @@ public final class FilterSchemaGenerator {
             }
             JsonNode requiredNode = get(schema, "required");
             Set<String> required = new LinkedHashSet<>();
-            for (JsonNode r : nullish(requiredNode) ? List.<JsonNode>of() : Js.iterate(requiredNode)) {
+            // Draft 3 wrote "required": true on the property; only an array names members.
+            for (JsonNode r : requiredNode != null && requiredNode.isArray() ? Js.iterate(requiredNode) : List.<JsonNode>of()) {
                 if (r.isString()) {
                     required.add(r.stringValue());
                 }
@@ -681,10 +688,20 @@ public final class FilterSchemaGenerator {
         List<String> operatorsFor(Field field) {
             JsonNode override = get(field.ext, "operators");
             if (override != null && override.isArray()) {
+                // Only an operator of the constraint object can stand on a field: $and is a Filter's,
+                // and $field and $literal are operands, which would get an operand schema that
+                // accepts anything.
+                JsonNode fieldLevel = constraintObject().get("properties");
                 List<String> ops = new ArrayList<>();
                 for (JsonNode op : override) {
-                    if (op.isString() && enabled.contains(op.stringValue())) {
+                    if (!op.isString() || !enabled.contains(op.stringValue())) {
+                        continue;
+                    }
+                    if (fieldLevel != null && fieldLevel.has(op.stringValue())) {
                         ops.add(op.stringValue());
+                    } else {
+                        warn("\"" + field.path + "\": x-open-predicate names \"" + op.stringValue()
+                                + "\", which is not an operator a field takes; omitted.");
                     }
                 }
                 return ops;
@@ -819,9 +836,6 @@ public final class FilterSchemaGenerator {
                         option.set("description", copy(get(b, "description")));
                     }
                 }
-                if (info.nullable) {
-                    anyOf.addObject().putNull("const");
-                }
                 return value;
             }
 
@@ -833,11 +847,7 @@ public final class FilterSchemaGenerator {
                     value.set(k, copy(get(schema, k)));
                 }
             }
-            JsonNode values = value.get("enum");
-            if (consts != null && info != null && info.nullable && values != null && values.isArray()
-                    && !any(values, JsonNode::isNull)) {
-                ((ArrayNode) values).addNull();
-            }
+            // A nullable closed domain already lists null (classify), so it is carried as written.
             return value;
         }
 
@@ -928,7 +938,7 @@ public final class FilterSchemaGenerator {
                 JsonNode source = get(constraintObject(), keyword);
                 for (Map.Entry<String, JsonNode> e : entries(nullish(source) ? NODES.objectNode() : source)) {
                     String trigger = e.getKey();
-                    if (props.has(trigger) || Js.OBJECT_PROTOTYPE.contains(trigger)) {
+                    if (props.has(trigger)) {
                         JsonNode rule = e.getValue();
                         if (rule.isArray()) {
                             kept.set(trigger, copy(rule));
@@ -966,6 +976,7 @@ public final class FilterSchemaGenerator {
             String name = defName(prefix + "C_", hint);
             ObjectNode props = NODES.objectNode();
             String[] negName = {null};
+            Set<String> defsBefore = new LinkedHashSet<>(defs.propertyNames());
 
             for (String op : ops) {
                 switch (op) {
@@ -990,12 +1001,19 @@ public final class FilterSchemaGenerator {
                         bounds.set("items", orderedRef(field, prefix, hint));
                         props.set(op, annotate(op, bounds, false));
                     }
-                    case "$hasAll" -> props.set(op, annotate(op, setOf(itemRef(field, prefix, hint)), false));
+                    case "$hasAll" -> {
+                        // Element membership needs elements that are scalars.
+                        if (field.kind.equals("array") && field.itemInfo != null && field.itemInfo.kind.equals("scalar")) {
+                            props.set(op, annotate(op, setOf(itemRef(field, prefix, hint)), false));
+                        }
+                    }
                     case "$size" -> props.set(op, annotate(op, emitSizeDef(), false));
                     case "$some", "$every" -> {
-                        // Both quantifiers take the same element condition: emitted once, referenced twice.
-                        if (field.elementTarget == null) {
-                            field.elementTarget = emitQuantifierTarget(field, prefix);
+                        // Both quantifiers take the same element condition: emitted once, referenced
+                        // twice, and a failure is not tried (and warned about) a second time.
+                        if (!field.elementTried) {
+                            field.elementTried = true;
+                            field.elementTarget = field.kind.equals("array") ? emitQuantifierTarget(field, prefix) : null;
                         }
                         if (field.elementTarget != null) {
                             props.set(op, annotate(op, field.elementTarget, false));
@@ -1035,6 +1053,34 @@ public final class FilterSchemaGenerator {
                 }
             }
 
+            // A dependency that did not survive takes its dependent with it ($flags without $regex).
+            JsonNode dependent = get(constraintObject(), "dependentRequired");
+            for (Map.Entry<String, JsonNode> e : entries(nullish(dependent) ? NODES.objectNode() : dependent)) {
+                if (props.has(e.getKey()) && !all(e.getValue(), r -> r.isString() && props.has(r.stringValue()))) {
+                    props.remove(e.getKey());
+                }
+            }
+            // What the capability document lists is what this constraint object accepts (§2.2).
+            List<String> offered = new ArrayList<>(props.propertyNames());
+            JsonNode override = get(field.ext, "operators");
+            if (override != null && override.isArray()) {
+                for (String op : ops) {
+                    if (!offered.contains(op)) {
+                        warn("\"" + field.path + "\": x-open-predicate names \"" + op + "\", which this field cannot take; omitted.");
+                    }
+                }
+            }
+            if (offered.isEmpty() || (offered.size() == 1 && offered.get(0).equals("$not"))) {
+                // Nothing left to constrain the field with: leave it out, and take back its definitions.
+                for (String def : new ArrayList<>(defs.propertyNames())) {
+                    if (!defsBefore.contains(def)) {
+                        defs.remove(def);
+                    }
+                }
+                warn("\"" + field.path + "\": no operator could be emitted; the field is not queryable.");
+                return null;
+            }
+
             if (negName[0] != null) {
                 // The same constraint object minus $not, so one negation is expressible and two are not.
                 ObjectNode rest = props.deepCopy();
@@ -1063,7 +1109,7 @@ public final class FilterSchemaGenerator {
 
             defs.set(name, constraint);
             field.constraintDef = name;
-            field.operators = ops;
+            field.operators = List.copyOf(offered);
 
             // Scalars keep the shorthand: {"status": "open"} is {"status": {"$eq": "open"}}.
             if (field.kind.equals("scalar") && shorthand) {
@@ -1148,10 +1194,7 @@ public final class FilterSchemaGenerator {
                 if (ref == null) {
                     continue;
                 }
-                // `fieldProps["__proto__"] = ref` sets the object's prototype rather than a member.
-                if (!field.path.equals("__proto__")) {
-                    fieldProps.set(field.path, ref);
-                }
+                fieldProps.set(field.path, ref);
                 emitted.add(field);
             }
             if (emitted.isEmpty()) {
@@ -1229,7 +1272,7 @@ public final class FilterSchemaGenerator {
             }
             JsonNode rootProperties = rootFilter.get("properties");
             for (String path : include) {
-                if (!rootProperties.has(path) && !Js.OBJECT_PROTOTYPE.contains(path)) {
+                if (!rootProperties.has(path)) {
                     warn("--include names \"" + path + "\", which was not found.");
                 }
             }
@@ -1266,9 +1309,7 @@ public final class FilterSchemaGenerator {
                 if (field.info.nullable) {
                     entry.put("nullable", true);
                 }
-                if (!field.path.equals("__proto__")) {
-                    fields.set(field.path, entry);
-                }
+                fields.set(field.path, entry);
             }
             ObjectNode capabilities = NODES.objectNode();
             JsonNode language = get(grammar, "$id");
