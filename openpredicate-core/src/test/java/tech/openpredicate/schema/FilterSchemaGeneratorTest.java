@@ -86,9 +86,9 @@ class FilterSchemaGeneratorTest {
         return deref(schema, schema.get("properties").get(path));
     }
 
-    /** The definition a property points at: its {@code $ref}, or the last branch of its shorthand {@code anyOf}. */
+    /** The definition a property points at: its {@code $ref}, or the {@code then} of its shorthand {@code if}. */
     static JsonNode deref(JsonNode schema, JsonNode node) {
-        JsonNode ref = node.has("$ref") ? node.get("$ref") : node.get("anyOf").get(node.get("anyOf").size() - 1).get("$ref");
+        JsonNode ref = node.has("$ref") ? node.get("$ref") : node.get("then").get("$ref");
         return schema.get("$defs").get(ref.stringValue().replace("#/$defs/", ""));
     }
 
@@ -236,7 +236,7 @@ class FilterSchemaGeneratorTest {
                 // The three valid-but-wrong filters from README §"Exposing search to an agent".
                 Arguments.of("value outside a closed domain", "{\"status\": \"Available\"}", "anyOf"),
                 Arguments.of("$in used as array membership", "{\"tags\": {\"$in\": [\"urgent\"]}}", "additionalProperties"),
-                Arguments.of("wrong operand type for an ordered field", "{\"born\": {\"$gte\": 2020}}", "anyOf"),
+                Arguments.of("wrong operand type for an ordered field", "{\"born\": {\"$gte\": 2020}}", "type"),
                 // Field-set and operator-set narrowing.
                 Arguments.of("unknown field", "{\"birthDate\": \"2020-01-01\"}", "additionalProperties"),
                 Arguments.of("unknown field nested in $or", "{\"$or\": [{\"status\": \"sold\"}, {\"nickname\": \"Rex\"}]}", "additionalProperties"),
@@ -246,7 +246,7 @@ class FilterSchemaGeneratorTest {
                 Arguments.of("pattern matching on a closed domain", "{\"species\": {\"$like\": \"ca%\"}}", "additionalProperties"),
                 Arguments.of("$exists on an always-present field", "{\"status\": {\"$exists\": true}}", "additionalProperties"),
                 Arguments.of("$isNull on a non-nullable field", "{\"name\": {\"$isNull\": true}}", "additionalProperties"),
-                Arguments.of("numeric bound outside the field's range", "{\"weightKg\": 500}", "anyOf"),
+                Arguments.of("numeric bound outside the field's range", "{\"weightKg\": 500}", "maximum"),
                 Arguments.of("unknown path inside $some", "{\"vaccinations\": {\"$some\": {\"brand\": \"x\"}}}", "additionalProperties"),
                 Arguments.of("$unknownAs on a field that can never be UNKNOWN", "{\"name\": {\"$eq\": \"Fido\", \"$unknownAs\": true}}", "additionalProperties"));
     }

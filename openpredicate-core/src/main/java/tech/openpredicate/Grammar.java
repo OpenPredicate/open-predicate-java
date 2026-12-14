@@ -9,13 +9,13 @@ import tools.jackson.databind.JsonNode;
 public final class Grammar {
 
     /** The grammar version, the {@code v…} of the schema's {@code $id}. */
-    public static final String VERSION = "0.4.0";
+    public static final String VERSION = "0.8.0";
 
     private static final JsonNode SCHEMA = load();
 
     private Grammar() {}
 
-    /** The published schema, at {@code https://openpredicate.tech/schema/v0.4.0/open-predicate-schema.json}. */
+    /** The published schema, at {@code https://openpredicate.tech/schema/v0.8.0/open-predicate-schema.json}. */
     public static JsonNode schema() {
         return SCHEMA.deepCopy();
     }

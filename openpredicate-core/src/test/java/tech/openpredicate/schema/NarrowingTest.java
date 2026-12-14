@@ -181,6 +181,21 @@ class NarrowingTest {
                 s.get("enum").forEach(values::add);
                 return chance(0.9) ? pick(values) : pick(FOREIGN);
             }
+            if (s.has("if") && (s.has("then") || s.has("else"))) {
+                ObjectNode merged = ((ObjectNode) s).deepCopy();
+                merged.remove(List.of("if", "then", "else"));
+                List<JsonNode> branches = new ArrayList<>();
+                for (String k : List.of("then", "else")) {
+                    if (s.has(k)) {
+                        branches.add(s.get(k));
+                    }
+                }
+                JsonNode branch = deref(pick(branches));
+                if (branch instanceof ObjectNode b) {
+                    merged.setAll(b);
+                }
+                return sample(merged, depth);
+            }
             if (s.path("anyOf").isArray()) {
                 ObjectNode merged = ((ObjectNode) s).deepCopy();
                 merged.remove("anyOf");
