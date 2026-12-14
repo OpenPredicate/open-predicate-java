@@ -290,7 +290,48 @@
       "type": "object",
       "properties": { "line\nbreak": { "type": "string" }, "linear": { "type": "string" }, "line\u2028sep": { "type": "integer" } }
     },
-    "notAnObject": [1, 2, 3]
+    "notAnObject": [1, 2, 3],
+    "unemittableQuantifiers": {
+      "$comment": "#62: an element filter that cannot be emitted is not advertised.",
+      "type": "object",
+      "properties": {
+        "rows": { "type": "array", "items": { "type": "object", "properties": { "a": { "type": "string" }, "inner": { "type": "array", "items": { "type": "object", "properties": { "b": { "type": "integer" } } } } } } },
+        "empty": { "type": "array", "items": { "type": "object", "properties": { "x": { "x-open-predicate": false, "type": "string" } } } }
+      }
+    },
+    "extOperators": {
+      "$comment": "#62: x-open-predicate operators a field cannot take, and ones that are not field operators.",
+      "type": "object",
+      "properties": {
+        "n": { "type": "integer", "x-open-predicate": { "operators": ["$eq", "$some", "$hasAll", "$and", "$field", "$literal", "$or"] } },
+        "tags": { "type": "array", "items": { "type": "object", "properties": { "k": { "type": "string" } } }, "x-open-predicate": { "operators": ["$hasAll", "$size", "$some"] } },
+        "p": { "type": "string", "x-open-predicate": { "operators": ["$flags"] } },
+        "q": { "type": "string", "x-open-predicate": { "operators": ["$not"] } },
+        "r": { "type": ["string", "null"], "x-open-predicate": { "operators": ["$regex", "$flags", "$isNull", "$every"] } }
+      }
+    },
+    "nullableEnums": {
+      "$comment": "#62: a closed domain that leaves out null is not nullable.",
+      "type": "object",
+      "properties": {
+        "plain": { "type": ["string", "null"], "enum": ["a", "b"] },
+        "described": { "type": ["string", "null"], "oneOf": [{ "const": "a", "description": "A" }, { "const": "b", "description": "B" }] },
+        "withNull": { "type": ["string", "null"], "enum": ["a", null] },
+        "describedNull": { "type": ["string", "null"], "anyOf": [{ "const": "a", "description": "A" }, { "const": null }] },
+        "untyped": { "enum": ["a", null] },
+        "list": { "type": "array", "items": { "type": ["integer", "null"], "enum": [1, 2] } }
+      }
+    },
+    "draft3": {
+      "$comment": "#62: draft 3's required: true, on a property and in an allOf branch.",
+      "type": "object",
+      "allOf": [{ "required": true, "properties": { "a": { "type": "string", "required": true } } }, { "required": ["b"], "properties": { "b": { "type": "integer" } } }]
+    },
+    "protoKeys": {
+      "$comment": "#62: property names that are Object.prototype members.",
+      "type": "object",
+      "properties": { "__proto__": { "type": "string" }, "constructor": { "type": "integer" }, "toString": { "type": "object", "properties": { "valueOf": { "type": "boolean" } } } }
+    }
   },
   "options": {
     "everywhere": [
@@ -320,6 +361,7 @@
       { "exclude": ["line*", "*sep"] },
       { "include": ["status", "shelter.city", "notAField", "constructor", "$and", "status"], "maxFilterDepth": 2 },
       { "include": [] },
+      { "include": ["constructor", "__proto__", "n"] },
       { "title": "Custom", "source": "somewhere/x.json", "profiles": ["core", "core", "text"] }
     ],
     "errors": [
@@ -336,6 +378,7 @@
       { "limits": { "maxDepth": "3" } },
       { "limits": { "constructor": 3 } },
       { "maxFilterDepth": 0 },
+      { "maxDepth": -1 },
       { "descriptions": "verbose" },
       { "pointer": "#/nope" },
       { "pointer": "#/components/schemas/Order" },
@@ -354,7 +397,10 @@
       { "limits": 5 },
       { "maxFilterDepth": null },
       { "maxDepth": "deep" },
-      { "maxFilterDepth": 1.5 }
+      { "maxFilterDepth": 1.5 },
+      { "maxDepth": "" },
+      { "maxDepth": " " },
+      { "maxDepth": false }
     ]
   }
 }

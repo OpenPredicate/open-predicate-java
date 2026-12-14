@@ -17,10 +17,23 @@ jobs:
         java: ["17", "21", "25"]
     steps:
       - uses: actions/checkout@v5
-      # The fixtures and conformance vectors are the specification's.
+      # The fixtures, conformance vectors and generator are the specification's: from a branch of
+      # the same name when there is one, so a change to both repositories is tested together, and
+      # from main otherwise.
+      - name: Which specification branch
+        id: spec
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if git ls-remote --exit-code --heads https://github.com/OpenPredicate/open-predicate.git "$BRANCH" >/dev/null; then
+            echo "ref=$BRANCH" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v5
         with:
           repository: OpenPredicate/open-predicate
+          ref: ${{ steps.spec.outputs.ref }}
           path: spec
       # DifferentialTest runs the specification's own generator, which needs nothing but Node.
       - uses: actions/setup-node@v5

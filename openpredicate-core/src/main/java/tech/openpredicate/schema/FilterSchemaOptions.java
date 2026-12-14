@@ -215,7 +215,9 @@ public final class FilterSchemaOptions {
         if (value == null) {
             return null;
         }
-        double n = Js.toNumber(value);
+        // A number, or a string that is not blank: Number() would also read true as 1 and "" as 0.
+        double n = value.isNumber() ? value.doubleValue()
+                : value.isString() && !Js.trim(value.stringValue()).isEmpty() ? Js.toNumber(value) : Double.NaN;
         if (Double.isNaN(n) || Double.isInfinite(n) || Math.floor(n) != n || n < min) {
             throw new IllegalArgumentException(flag + " must be an integer of " + min + " or more, got " + Js.stringify(value, false));
         }
