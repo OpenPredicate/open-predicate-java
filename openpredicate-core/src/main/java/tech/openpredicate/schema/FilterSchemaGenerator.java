@@ -1136,11 +1136,13 @@ public final class FilterSchemaGenerator {
             field.operators = List.copyOf(offered);
 
             // Scalars keep the shorthand: {"status": "open"} is {"status": {"$eq": "open"}}.
+            // The two forms are told apart by type, as the grammar's Constraint does
+            // (SPEC §4.7): an object is a constraint object, anything else the value.
             if (field.kind.equals("scalar") && shorthand) {
                 ObjectNode either = NODES.objectNode();
-                ArrayNode anyOf = either.putArray("anyOf");
-                anyOf.add(valueRef(field, prefix, hint));
-                anyOf.add(ref("#/$defs/" + name));
+                either.putObject("if").put("type", "object");
+                either.set("then", ref("#/$defs/" + name));
+                either.set("else", valueRef(field, prefix, hint));
                 return either;
             }
             return ref("#/$defs/" + name);

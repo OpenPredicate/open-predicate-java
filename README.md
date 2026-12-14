@@ -3,7 +3,7 @@
 [OpenPredicate](https://openpredicate.tech) for Java and Spring: validate a filter, and compile it to
 a Spring Data JPA `Specification<T>` with every operand bound as a parameter.
 
-**Status: 0.1.0, on Maven Central.** It implements grammar `0.4.0`. The specification is the
+**Status: 0.1.0, on Maven Central**, implementing grammar `0.4.0`. `main` implements `0.8.0`, which accepts the same filters. The specification is the
 authority: where this library and SPEC.md disagree, SPEC.md is right, and the disagreement is a bug
 here.
 

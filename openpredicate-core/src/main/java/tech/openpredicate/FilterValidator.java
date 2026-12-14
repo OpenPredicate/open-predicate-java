@@ -150,7 +150,8 @@ public final class FilterValidator {
             if (!path(e).equals(path)) {
                 continue;
             }
-            if (!reasonFound && !e.getKeyword().equals("anyOf") && !e.getKeyword().equals("oneOf")) {
+            if (!reasonFound && !e.getKeyword().equals("anyOf") && !e.getKeyword().equals("oneOf")
+                    && !e.getKeyword().equals("if") && !e.getKeyword().equals("then") && !e.getKeyword().equals("else")) {
                 reason = e;
                 reasonFound = true;
             }
