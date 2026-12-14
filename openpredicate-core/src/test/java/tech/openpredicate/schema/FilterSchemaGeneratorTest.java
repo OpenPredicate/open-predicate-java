@@ -83,9 +83,28 @@ class FilterSchemaGeneratorTest {
 
     /** The constraint object one path resolves to, whichever form the property takes. */
     static JsonNode constraintOf(JsonNode schema, String path) {
-        JsonNode node = schema.get("properties").get(path);
+        return deref(schema, schema.get("properties").get(path));
+    }
+
+    /** The definition a property points at: its {@code $ref}, or the last branch of its shorthand {@code anyOf}. */
+    static JsonNode deref(JsonNode schema, JsonNode node) {
         JsonNode ref = node.has("$ref") ? node.get("$ref") : node.get("anyOf").get(node.get("anyOf").size() - 1).get("$ref");
         return schema.get("$defs").get(ref.stringValue().replace("#/$defs/", ""));
+    }
+
+    /**
+     * The constraint object a capability document's entry describes: a record path's, or, for an
+     * entry {@code within} an array, the member's inside that array's element filter (SPEC §3.5).
+     */
+    static JsonNode constraintFor(JsonNode schema, JsonNode capabilities, String name) {
+        JsonNode within = capabilities.get("fields").get(name).get("within");
+        if (within == null) {
+            return constraintOf(schema, name);
+        }
+        JsonNode array = constraintFor(schema, capabilities, within.stringValue());
+        JsonNode quantifier = array.get("properties").has("$some") ? array.get("properties").get("$some") : array.get("properties").get("$every");
+        JsonNode element = deref(schema, quantifier);
+        return deref(schema, element.get("properties").get(name.substring(within.stringValue().length() + 1)));
     }
 
     static List<String> operators(JsonNode constraint) {
@@ -322,7 +341,13 @@ class FilterSchemaGeneratorTest {
     @Test
     void theCapabilityDocumentDescribesExactlyTheGeneratedFieldSet() {
         JsonNode capabilities = GENERATED.capabilities();
-        assertEquals(sorted(fieldPaths(GENERATED.schema())), sorted(capabilities.get("fields").propertyNames()));
+        List<String> atTheRecord = capabilities.get("fields").properties().stream()
+                .filter(e -> !e.getValue().has("within")).map(Map.Entry::getKey).toList();
+        assertEquals(sorted(fieldPaths(GENERATED.schema())), sorted(atTheRecord));
+        // The element members of vaccinations follow it, each within it (SPEC §3.5).
+        assertEquals(List.of("vaccinations.vaccine", "vaccinations.administeredAt", "vaccinations.boosterDue"),
+                capabilities.get("fields").properties().stream()
+                        .filter(e -> e.getValue().has("within")).map(Map.Entry::getKey).toList());
         assertEquals(GRAMMAR.get("$id"), capabilities.get("queryLanguage"));
         assertEquals(json("[\"available\", \"pending\", \"sold\"]"), capabilities.get("fields").get("status").get("values"));
         assertTrue(capabilities.get("fields").get("microchip").get("nullable").booleanValue());
@@ -340,7 +365,8 @@ class FilterSchemaGeneratorTest {
         for (Map.Entry<String, JsonNode> field : GENERATED.capabilities().get("fields").properties()) {
             List<String> advertised = new ArrayList<>();
             field.getValue().get("operators").forEach(op -> advertised.add(op.stringValue()));
-            assertEquals(advertised, operators(constraintOf(GENERATED.schema(), field.getKey())), "mismatch on " + field.getKey());
+            assertEquals(advertised, operators(constraintFor(GENERATED.schema(), GENERATED.capabilities(), field.getKey())),
+                    "mismatch on " + field.getKey());
         }
     }
 
