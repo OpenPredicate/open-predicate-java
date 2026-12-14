@@ -327,6 +327,21 @@
       "type": "object",
       "allOf": [{ "required": true, "properties": { "a": { "type": "string", "required": true } } }, { "required": ["b"], "properties": { "b": { "type": "integer" } } }]
     },
+    "privateElements": {
+      "$comment": "open-predicate#57: an element's members are fields of their own; equality over the elements needs them all exposed.",
+      "type": "object",
+      "properties": {
+        "orders": { "type": "array", "items": { "type": "object", "properties": {
+          "total": { "type": "number" },
+          "lines": { "type": "array", "items": { "type": "object", "properties": { "sku": { "type": "string" }, "qty": { "type": "integer" } } } },
+          "meta": { "type": "object", "properties": { "source": { "type": "string" }, "secret": { "type": "string", "x-open-predicate": false } } },
+          "internalNotes": { "type": "string", "x-open-predicate": false } } } },
+        "visits": { "type": "array", "items": { "type": "object", "required": ["at"], "properties": { "at": { "type": "string", "format": "date" }, "untyped": {} } } },
+        "stops": { "type": "array", "items": { "type": "object", "properties": { "city": { "type": "string" }, "inner": { "type": "array", "items": { "type": "object", "properties": { "x": { "type": "boolean" } } } } } } },
+        "meta": { "type": "object", "x-open-predicate": { "operators": ["$eq", "$in", "$exists"] }, "properties": { "a": { "type": "string" } } },
+        "rows": { "type": "array", "items": { "type": "object", "properties": { "k": { "type": "string" } } }, "x-open-predicate": { "operators": ["$eq", "$nin", "$size"] } }
+      }
+    },
     "protoKeys": {
       "$comment": "#62: property names that are Object.prototype members.",
       "type": "object",

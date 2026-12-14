@@ -261,6 +261,11 @@ class DocumentTest {
         p = problem("{\"items\": {\"$some\": {\"sku\": \"A1\"}}}", DOCUMENT);
         assertEquals(Condition.UNKNOWN_FIELD, p.condition());
         assertEquals("/filter/items/$some/sku", p.pointer());
+        // ...and what it could have named are the members of items' elements, as written there (§8).
+        assertEquals(List.of(), p.extra().get("queryableFields"));
+        p = problem("{\"items\": {\"$some\": {\"skew\": \"A1\"}}}",
+                JpaBinding.builder(DocRecord.class).fields("items", "items.sku", "items.qty", "name").document("doc").build());
+        assertEquals(List.of("qty", "sku"), p.extra().get("queryableFields"));
         // ...at any depth, and through $not.
         p = problem("{\"items\": {\"$every\": {\"$not\": {\"sku\": \"A1\"}}}}", DOCUMENT);
         assertEquals("/filter/items/$every/$not/sku", p.pointer());
