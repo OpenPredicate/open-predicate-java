@@ -87,7 +87,7 @@ class SearchEndpointTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[*].name", contains("Ada", "Juno", "Otto", "Pip")))
                 .andExpect(jsonPath("$.page.totalElements").value(4))
-                .andExpect(header().string("Link", "</pets/search/capabilities>; rel=\"describedby\""));
+                .andExpect(header().string("Link", "</pets/capabilities>; rel=\"describedby\""));
     }
 
     @Test
@@ -127,6 +127,7 @@ class SearchEndpointTest {
         search(body)
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string("Link", "</pets/capabilities>; rel=\"describedby\""))
                 .andExpect(jsonPath("$.type").value("https://openpredicate.tech/problems/" + condition))
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.pointer").value(pointer));
@@ -176,14 +177,34 @@ class SearchEndpointTest {
     }
 
     @Test
-    void publishesItsCapabilitiesAndFilterSchema() throws Exception {
-        mvc.perform(get("/pets/search/capabilities"))
+    void publishesItsCapabilitiesAndFilterSchemaBesideTheCollection() throws Exception {
+        // SPEC.md §2.2: GET {collection}/capabilities, the collection being /pets for /pets/search.
+        String etag = mvc.perform(get("/pets/capabilities"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.filterSchema").value("/pets/search/filter-schema"))
-                .andExpect(jsonPath("$.profiles", hasItem("core")));
-        mvc.perform(get("/pets/search/filter-schema"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(header().exists("ETag"))
+                .andExpect(jsonPath("$.filterSchema").value("/pets/filter-schema"))
+                .andExpect(jsonPath("$.profiles", hasItem("core")))
+                .andReturn().getResponse().getHeader("ETag");
+        mvc.perform(get("/pets/capabilities").header("If-None-Match", etag))
+                .andExpect(status().isNotModified())
+                .andExpect(header().string("ETag", etag));
+        mvc.perform(get("/pets/capabilities").header("If-None-Match", "\"stale\""))
+                .andExpect(status().isOk());
+        mvc.perform(get("/pets/filter-schema"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.$id").value("https://api.example.com/schemas/pet.filter.json"));
+        // Where 0.1.0 served them.
+        mvc.perform(get("/pets/search/capabilities")).andExpect(status().isOk()).andExpect(header().string("ETag", etag));
+        mvc.perform(get("/pets/search/filter-schema")).andExpect(status().isOk());
+    }
+
+    @Test
+    void theCollectionIsTheEndpointWithoutSearch() {
+        org.assertj.core.api.Assertions.assertThat(tech.openpredicate.spring.boot.web.SearchEndpoint.collectionOf("/pets/search")).isEqualTo("/pets");
+        org.assertj.core.api.Assertions.assertThat(tech.openpredicate.spring.boot.web.SearchEndpoint.collectionOf("/pets/search/")).isEqualTo("/pets");
+        org.assertj.core.api.Assertions.assertThat(tech.openpredicate.spring.boot.web.SearchEndpoint.collectionOf("/v1/pets")).isEqualTo("/v1/pets");
+        org.assertj.core.api.Assertions.assertThat(tech.openpredicate.spring.boot.web.SearchEndpoint.collectionOf("/search")).isEqualTo("");
     }
 
     @Test

@@ -41,7 +41,7 @@ class PetsApiTest {
         assertThat(found.status()).isEqualTo(200);
         assertThat(names(found.body())).containsExactly("Ada", "Juno", "Otto", "Pip");
         assertThat(found.body().at("/page/totalElements").asInt()).isEqualTo(4);
-        assertThat(found.link()).isEqualTo("</pets/search/capabilities>; rel=\"describedby\"");
+        assertThat(found.link()).isEqualTo("</pets/capabilities>; rel=\"describedby\"");
 
         Response second = post("/pets/search?sort=name&size=2&page=1", """
                 {"filter": {"status": "available"}}""");
@@ -117,11 +117,11 @@ class PetsApiTest {
 
     @Test
     void publishesItsCapabilitiesAndFilterSchema() {
-        JsonNode capabilities = get("/pets/search/capabilities").body();
-        assertThat(capabilities.get("filterSchema").asString()).isEqualTo("/pets/search/filter-schema");
+        JsonNode capabilities = get("/pets/capabilities").body();
+        assertThat(capabilities.get("filterSchema").asString()).isEqualTo("/pets/filter-schema");
         assertThat(strings(capabilities.get("profiles"))).contains("core");
 
-        JsonNode schema = get("/pets/search/filter-schema").body();
+        JsonNode schema = get("/pets/filter-schema").body();
         assertThat(schema.at("/properties/$and/items/$ref").asString()).isEqualTo("#");
         assertThat(schema.at("/properties/status").isMissingNode()).isFalse();
         assertThat(schema.at("/properties/internalNotes").isMissingNode()).isTrue();

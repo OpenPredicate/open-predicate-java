@@ -7,8 +7,8 @@ PostgreSQL, is declared in `application.yaml`. No controller is written for it:
 | Endpoint | What it is |
 | --- | --- |
 | `POST /pets/search` | `{"filter": …}` in the body; Spring Data's `page`, `size` and `sort` in the query |
-| `GET /pets/search/capabilities` | the §2.2 capability document, generated from `pet.schema.json` |
-| `GET /pets/search/filter-schema` | the generated filter schema: the fields, the operators each takes, the values it accepts |
+| `GET /pets/capabilities` | the §2.2 capability document, generated from `pet.schema.json` |
+| `GET /pets/filter-schema` | the generated filter schema: the fields, the operators each takes, the values it accepts |
 
 and `PetStatsController` adds one endpoint of the application's own, `POST /pets/stats`, which
 takes the same filter through `@OpenPredicateFilter` and answers in its own shape.
@@ -60,8 +60,8 @@ curl -s localhost:8080/pets/stats -H 'Content-Type: application/json' -d '{"filt
 # {"count":3,"bySpecies":{"cat":1,"dog":2}}
 
 # What a client may ask for
-curl -s localhost:8080/pets/search/capabilities
-curl -s localhost:8080/pets/search/filter-schema
+curl -s localhost:8080/pets/capabilities
+curl -s localhost:8080/pets/filter-schema
 ```
 
 A filter the API cannot answer is a 400 `application/problem+json` naming the §8 condition and the
