@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: openpredicate-pets-api
+  datasource:
+    url: ${PETS_DATABASE_URL:jdbc:postgresql://localhost:5432/pets}
+    username: ${PETS_DATABASE_USERNAME:pets}
+    password: ${PETS_DATABASE_PASSWORD:pets}
+  jpa:
+    # An example: the schema is created at startup, seeded with the eight pets, and dropped at shutdown.
+    hibernate:
+      ddl-auto: create-drop
+    open-in-view: false
+
+# The whole search API. No controller is written for POST /pets/search: the starter serves it.
+openpredicate:
+  resources:
+    pets:
+      entity: tech.openpredicate.examples.search.Pet
+      # What a filter may name. internalNotes is not here: pet.schema.json marks it x-open-predicate: false.
+      fields: [id, name, species, status, born, weightKg, neutered, microchip, tags, shelter.*, vaccinations.*]
+      # §4.2: a column has one NULL for two states, so each attribute says which it means.
+      absent-when-null: [vaccinations.boosterDue]   # a vaccination without a booster has no boosterDue member
+      presence:
+        "[microchip]": microchipRecorded            # null is "has none"; absent is "never recorded"
+      # The filter schema and the capability document are generated from this at startup.
+      resource-schema: classpath:pet.schema.json
+      max-clauses: 50
+      endpoint:
+        path: /pets/search

@@ -4,7 +4,7 @@ A release is a tag, a GitHub Release, and four artifacts on Maven Central under
 `tech.openpredicate`: `openpredicate-core`, `openpredicate-jpa`,
 `openpredicate-spring-boot-autoconfigure` and `openpredicate-spring-boot-starter`, all at one
 version. Gradle builds resolve them from Maven Central too (`mavenCentral()`); there is no separate
-Gradle repository to publish to. The example under `examples/` is never published.
+Gradle repository to publish to. The examples under `examples/` are never published.
 
 Publishing the GitHub Release is the trigger: [`.github/workflows/release.yml`](./.github/workflows/release.yml)
 checks the tag against the POM version, runs the tests, builds the sources and javadoc jars, signs
