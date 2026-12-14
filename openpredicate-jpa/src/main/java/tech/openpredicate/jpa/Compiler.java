@@ -136,7 +136,7 @@ final class Compiler {
         List<Object> full = Paths.concat(outer, segments);
         if (!binding.allows(full)) {
             throw new Problem(Condition.UNKNOWN_FIELD, "\"" + key + "\" is not a queryable path.", at(path),
-                    Map.of("queryableFields", List.copyOf(new TreeSet<>(binding.fields()))));
+                    Map.of("queryableFields", queryableAt(outer)));
         }
         if (scope != null && scope.doc() != null) {
             Doc element = scope.doc().at(segments); // §3.4: paths resolve against the element
@@ -159,6 +159,24 @@ final class Compiler {
             return new Acc(value, value.segments);
         }
         throw new Problem(Condition.UNKNOWN_FIELD, "\"" + key + "\" is not stored anywhere this endpoint can read.", at(path));
+    }
+
+    /**
+     * The paths exposed where an unknown one was written (§8): the allowlist, or, inside a
+     * quantifier, the members of that array's elements as they are written there (§3.5).
+     */
+    private List<String> queryableAt(List<Object> outer) {
+        if (outer.isEmpty()) {
+            return List.copyOf(new TreeSet<>(binding.fields()));
+        }
+        String prefix = Paths.keyForm(outer) + ".";
+        TreeSet<String> members = new TreeSet<>();
+        for (String field : binding.fields()) {
+            if (field.startsWith(prefix) && !field.equals(prefix + "*")) {
+                members.add(field.substring(prefix.length()));
+            }
+        }
+        return List.copyOf(members);
     }
 
     /** A path inside a quantifier over a typed collection, resolved against its element. */
