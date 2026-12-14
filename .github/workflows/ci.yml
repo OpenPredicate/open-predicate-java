@@ -46,7 +46,7 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - run: ./mvnw -B -P release -DskipTests -Dgpg.skip=true package -pl '!examples/spring-ai-mcp'
+      - run: ./mvnw -B -P release -DskipTests -Dgpg.skip=true package -pl '!examples/spring-boot-search,!examples/spring-ai-mcp'
       - name: Every published module has its jar, sources jar and javadoc jar
         run: |
           version="$(./mvnw -B -q -N help:evaluate -Dexpression=project.version -DforceStdout)"

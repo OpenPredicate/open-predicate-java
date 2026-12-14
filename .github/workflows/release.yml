@@ -47,7 +47,7 @@ jobs:
             echo "::error::Release tag '$TAG' does not match the POM version '$version'."
             exit 1
           fi
-      # The example is built and tested by CI, but it is not a library and is never published. A
+      # The examples are built and tested by CI, but they are not libraries and are never published. A
       # dry run signs and bundles everything, and stops before the upload.
       - name: Build, test, sign and publish
         env:
@@ -60,4 +60,4 @@ jobs:
         run: |
           skip=""
           if [ "$DRY_RUN" = "true" ]; then skip="-DskipPublishing=true"; fi
-          ./mvnw -B -P release deploy -pl '!examples/spring-ai-mcp' $skip
+          ./mvnw -B -P release deploy -pl '!examples/spring-boot-search,!examples/spring-ai-mcp' $skip
