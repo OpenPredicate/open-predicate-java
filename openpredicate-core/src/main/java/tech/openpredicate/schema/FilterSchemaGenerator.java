@@ -92,7 +92,7 @@ public final class FilterSchemaGenerator {
         Objects.requireNonNull(resource, "resource");
         Objects.requireNonNull(options, "options");
         Generation g = new Generation(resource, options);
-        g.emitFilter(g.resource, "__root__", 0, new LinkedHashSet<>(), null, new Emission());
+        g.emitFilter(g.resource, "__root__", 0, new LinkedHashSet<>(), null, new Generation.Emission());
         if (g.rootFilter == null) {
             throw new IllegalArgumentException("no queryable fields — nothing to generate");
         }
