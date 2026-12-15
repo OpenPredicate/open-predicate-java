@@ -1,6 +1,7 @@
 package tech.openpredicate.jpa;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -283,6 +284,11 @@ final class Compiler {
                     return Clause.UNKNOWN; // §5.3: bounds of different types are UNKNOWN
                 }
                 Clause inside = Clause.and(List.of(order(acc, "$gte", lo, Paths.append(path, 0)), order(acc, "$lte", hi, Paths.append(path, 1))));
+                if (emptyRange(lo, hi)) {
+                    // §5.3: an empty range is FALSE for every value, absent, null and mistyped
+                    // included. Building `inside` above still checked the bounds against the field.
+                    return op.equals("$between") ? Clause.FALSE : Clause.TRUE;
+                }
                 return op.equals("$between") ? inside : Clause.not(inside);
             }
             case "$some":
@@ -296,6 +302,19 @@ final class Compiler {
     }
 
     // -- core -------------------------------------------------------------------------------------
+
+    /** {@code lo > hi} for two bounds of the same class: numbers by value, strings by code point (§5.2). */
+    static boolean emptyRange(JsonNode lo, JsonNode hi) {
+        if (lo.isNumber() && hi.isNumber()) {
+            return lo.decimalValue().compareTo(hi.decimalValue()) > 0;
+        }
+        if (lo.isTextual() && hi.isTextual()) {
+            int[] a = lo.asText().codePoints().toArray();
+            int[] b = hi.asText().codePoints().toArray();
+            return Arrays.compare(a, b) > 0;
+        }
+        return false;
+    }
 
     static String classOf(JsonNode value) {
         if (value.isNull()) {
