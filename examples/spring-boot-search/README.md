@@ -85,7 +85,8 @@ openpredicate:
     pets:
       entity: tech.openpredicate.examples.search.Pet
       fields: [id, name, species, status, born, weightKg, neutered, microchip, tags, shelter.*, vaccinations.*]
-      absent-when-null: [vaccinations.boosterDue]
+      absent-when-null: [species, born, weightKg, neutered, shelter, shelter.name, shelter.city, shelter.capacity,
+                         vaccinations.boosterDue]
       presence:
         "[microchip]": microchipRecorded
       resource-schema: classpath:pet.schema.json
@@ -96,14 +97,20 @@ openpredicate:
 
 - **`fields` is the allowlist.** A filter, a sort and a response name nothing else.
   `internalNotes` is a column of the entity, and is not there: filtering on it is
-  `unknown-field`, sorting by it is too, and no response carries it. `shelter.*` and
-  `vaccinations.*` expose an embeddable and the elements of a collection whole.
+  `unknown-field`, sorting by it is too, and no response carries it. `shelter.*` exposes an
+  embeddable whole. A collection exposes its elements' members inside a quantifier (§3.5), so
+  `vaccinations` alone would do; `vaccinations.*` also lets a filter name `vaccinations[0].vaccine`.
+  A member to keep private goes under `exclude`, and the collection then declines `$some`, `$eq`
+  and the other operators that would compare it.
 - **`resource-schema` generates the filter schema and the capability document** at startup, from
   the resource's own JSON Schema. A filter is validated against the published grammar, the limits,
   and then that schema, so `{"status": "Available"}` is rejected before any SQL is written.
 - **`absent-when-null` and `presence` say what a NULL means** (§4.2). A column has one NULL for
-  two states. `boosterDue` is NULL when a vaccination has no booster, so `$exists: false` matches
-  it. A pet's `microchip` is NULL both when it has none and when none was recorded, so a Boolean
+  two states, and one that says neither is answered as null and declines `$exists`, which it could
+  only guess at; the capability document then leaves `$exists` off that field, and `core` off its
+  `profiles`. `pet.schema.json` has none of the listed fields null, so their NULL is a member the
+  record does not have. `boosterDue` is NULL when a vaccination has no booster, so `$exists: false`
+  matches it. A pet's `microchip` is NULL both when it has none and when none was recorded, so a Boolean
   column beside it, `microchipRecorded`, tells them apart: `{"microchip": null}` is Otto and Rex,
   and `{"microchip": {"$exists": false}}` is Juno. The response shows each record as the filter
   saw it: Otto's `microchip` is `null`, and Juno's is not there.

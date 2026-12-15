@@ -32,11 +32,11 @@ class TypedTest {
             .field("chip", "microchip")
             .build();
 
-    /** The same, where NULL is absent for three of them. */
+    /** The same, where NULL is absent for some of them: three basic attributes, an embeddable and what is in it, and an association's. */
     static final JpaBinding<Pet> ABSENT = JpaBinding.builder(Pet.class)
             .fields(PETS.fields().toArray(String[]::new))
             .field("chip", "microchip")
-            .absentWhenNull("microchip", "born", "vaccinations.boosterDue")
+            .absentWhenNull("microchip", "born", "vaccinations.boosterDue", "shelter", "shelter.city", "owner.name")
             .build();
 
     /** The same, with a presence flag on microchip: Ada's is false over a stale value, Bruno's true over NULL. */
@@ -130,22 +130,16 @@ class TypedTest {
                 Arguments.of("{\"chip\": {\"$isNull\": false}}", List.of("t1")),
                 Arguments.of("{\"microchip\": {\"$startsWith\": \"\"}}", List.of("t1")), // TRUE for any string; NULL is UNKNOWN
                 Arguments.of("{\"microchip\": {\"$ne\": \"CHIP-1\", \"$unknownAs\": true}}", List.of("t2", "t3")),
-                // NULL is null, so the member is there wherever the path reaches it (§4.2).
-                Arguments.of("{\"microchip\": {\"$exists\": true}}", List.of("t1", "t2", "t3")),
-                Arguments.of("{\"microchip\": {\"$exists\": false}}", List.of()),
-                Arguments.of("{\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$exists\": false}}}}", List.of()),
+                // NULL is null; $exists is declined (BindingTest), since NULL could as well be absent (§4.2).
                 // A null embeddable or association: t3 has no shelter, t2 no owner. A path into one reaches nothing (§3.4).
-                Arguments.of("{\"shelter.city\": {\"$exists\": false}}", List.of("t3")),
-                Arguments.of("{\"shelter.city\": {\"$exists\": true}}", List.of("t1", "t2")),
                 Arguments.of("{\"shelter.city\": {\"$isNull\": true}}", List.of()),
                 Arguments.of("{\"$not\": {\"shelter.city\": {\"$isNull\": true}}}", List.of("t1", "t2")), // t3 is UNKNOWN
-                Arguments.of("{\"owner.name\": {\"$exists\": false}}", List.of("t2")),
                 Arguments.of("{\"$not\": {\"owner.name\": {\"$isNull\": false}}}", List.of()),
-                Arguments.of("{\"shelter\": {\"$exists\": true}}", List.of("t1", "t2", "t3")),
                 Arguments.of("{\"shelter\": {\"$isNull\": true}}", List.of("t3")),
                 Arguments.of("{\"shelter\": null}", List.of("t3")),
                 Arguments.of("{\"shelter\": {\"$isNull\": false}}", List.of("t1", "t2")),
-                // An element is always there.
+                // A collection is always there, and so is an element of one.
+                Arguments.of("{\"tags\": {\"$exists\": true}}", List.of("t1", "t2", "t3")),
                 Arguments.of("{\"tags\": {\"$some\": {\"$exists\": true}}}", List.of("t1", "t2")),
                 Arguments.of("{\"tags\": {\"$every\": {\"$exists\": false}}}", List.of("t3")), // vacuously
                 Arguments.of("{\"vaccinations\": {\"$some\": {\"$isNull\": false}}}", List.of("t1", "t2")),
@@ -203,6 +197,13 @@ class TypedTest {
                 Arguments.of("{\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$exists\": false}}}}", List.of("t2")),
                 Arguments.of("{\"vaccinations\": {\"$every\": {\"boosterDue\": {\"$exists\": true}}}}", List.of("t1", "t3")),
                 Arguments.of("{\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$isNull\": true}}}}", List.of()),
+                // A NULL embeddable or association is absent, and so is a path into it (§3.4).
+                Arguments.of("{\"shelter\": {\"$exists\": true}}", List.of("t1", "t2")),
+                Arguments.of("{\"shelter\": {\"$isNull\": true}}", List.of()),
+                Arguments.of("{\"$not\": {\"shelter\": {\"$isNull\": true}}}", List.of("t1", "t2")), // t3 is UNKNOWN
+                Arguments.of("{\"shelter.city\": {\"$exists\": false}}", List.of("t3")),
+                Arguments.of("{\"shelter.city\": {\"$exists\": true}}", List.of("t1", "t2")),
+                Arguments.of("{\"owner.name\": {\"$exists\": false}}", List.of("t2")),
                 // Comparisons are as before: UNKNOWN either way.
                 Arguments.of("{\"microchip\": {\"$ne\": \"CHIP-1\", \"$unknownAs\": true}}", List.of("t2", "t3")));
     }
@@ -249,14 +250,16 @@ class TypedTest {
     @Test
     void anAbsenceIsDeclaredOnABasicFieldOfTheBinding() {
         assertEquals(List.of(new JpaBinding.Absence("microchip", "microchip", null), new JpaBinding.Absence("born", "born", null),
-                new JpaBinding.Absence("vaccinations.boosterDue", "vaccinations.boosterDue", null)), ABSENT.absences());
+                new JpaBinding.Absence("vaccinations.boosterDue", "vaccinations.boosterDue", null), new JpaBinding.Absence("shelter", "shelter", null),
+                new JpaBinding.Absence("shelter.city", "shelter.city", null), new JpaBinding.Absence("owner.name", "owner.name", null)),
+                ABSENT.absences());
         assertEquals(List.of(new JpaBinding.Absence("chip", "microchip", null)),
                 JpaBinding.builder(Pet.class).field("chip", "microchip").absentWhenNull("chip").build().absences());
         assertEquals(List.of(), PETS.absences());
         for (java.util.function.Consumer<JpaBinding.Builder<Pet>> wrong : List.<java.util.function.Consumer<JpaBinding.Builder<Pet>>>of(
                 b -> b.absentWhenNull("colour"),                   // not a field
                 b -> b.absentWhenNull("species"),                  // not among these fields
-                b -> b.absentWhenNull("shelter"),                  // an embeddable
+                b -> b.presence("shelter", "microchipRecorded"),   // a flag on an embeddable
                 b -> b.absentWhenNull("tags"),                     // a collection
                 b -> b.absentWhenNull("vaccinations[0].boosterDue"), // a position
                 b -> b.presence("microchip", "name"),              // not a boolean
@@ -293,7 +296,13 @@ class TypedTest {
                 Arguments.of("{\"born\": {\"$startsWith\": \"2020\"}}", Condition.UNSUPPORTED_OPERATOR, "/filter/born/$startsWith"),
                 Arguments.of("{\"vaccinations\": {\"$some\": {\"$eq\": {\"vaccine\": \"rabies\"}}}}", Condition.UNSUPPORTED_OPERATOR,
                         "/filter/vaccinations/$some/$eq"),
-                // The allowlist, inside a quantifier too, where paths are named from the record.
+                // §4.2: a column whose NULL could be absent or null declines $exists.
+                Arguments.of("{\"microchip\": {\"$exists\": true}}", Condition.UNSUPPORTED_OPERATOR, "/filter/microchip/$exists"),
+                Arguments.of("{\"shelter\": {\"$exists\": false}}", Condition.UNSUPPORTED_OPERATOR, "/filter/shelter/$exists"),
+                Arguments.of("{\"vaccinations\": {\"$some\": {\"boosterDue\": {\"$exists\": false}}}}", Condition.UNSUPPORTED_OPERATOR,
+                        "/filter/vaccinations/$some/boosterDue/$exists"),
+                // The allowlist. Inside a quantifier, exposing the array exposes its elements' members (§3.5), but not
+                // one they cannot hold, nor an association out of an element (pet, back to the record).
                 Arguments.of("{\"id\": \"t1\"}", Condition.UNKNOWN_FIELD, "/filter/id"),
                 Arguments.of("{\"owner.id\": \"o1\"}", Condition.UNKNOWN_FIELD, "/filter/owner.id"),
                 Arguments.of("{\"vaccinations\": {\"$some\": {\"pet.name\": \"Ada\"}}}", Condition.UNKNOWN_FIELD, "/filter/vaccinations/$some/pet.name"),

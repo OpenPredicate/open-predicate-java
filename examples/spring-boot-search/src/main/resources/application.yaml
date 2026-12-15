@@ -18,8 +18,11 @@ openpredicate:
       entity: tech.openpredicate.examples.search.Pet
       # What a filter may name. internalNotes is not here: pet.schema.json marks it x-open-predicate: false.
       fields: [id, name, species, status, born, weightKg, neutered, microchip, tags, shelter.*, vaccinations.*]
-      # §4.2: a column has one NULL for two states, so each attribute says which it means.
-      absent-when-null: [vaccinations.boosterDue]   # a vaccination without a booster has no boosterDue member
+      # §4.2: a column has one NULL for two states, so each attribute says which it means. One that
+      # does not is answered as null, and declines $exists, which it could only guess at.
+      # pet.schema.json has none of these null, so a NULL is a member the record does not have:
+      absent-when-null: [species, born, weightKg, neutered, shelter, shelter.name, shelter.city, shelter.capacity,
+                         vaccinations.boosterDue]   # a vaccination without a booster has no boosterDue member
       presence:
         "[microchip]": microchipRecorded            # null is "has none"; absent is "never recorded"
       # The filter schema and the capability document are generated from this at startup.

@@ -257,18 +257,19 @@ class DocumentTest {
         assertEquals(List.of("items", "name", "shelter.*"), p.extra().get("queryableFields"));
         p = problem("{\"$or\": [{\"name\": \"a\"}, {\"secret\": 1}]}", DOCUMENT);
         assertEquals("/filter/$or/1/secret", p.pointer());
-        // Inside a quantifier, a path is named from the record: items.sku, not sku.
-        p = problem("{\"items\": {\"$some\": {\"sku\": \"A1\"}}}", DOCUMENT);
+        // Inside a quantifier, exposing items exposes its elements' members (§3.5), at any depth and through $not.
+        assertEquals(List.of("r1"), search(DOCUMENT, "records", "{\"items\": {\"$some\": {\"sku\": \"A1\"}}}"));
+        OpenPredicateSpecifications.compile(Spec.parse("{\"items\": {\"$every\": {\"$not\": {\"sku\": \"A1\"}}}}"), DOCUMENT);
+        // ...unless one is excluded: that one is unknown, and what it could have named are the members
+        // of items' elements the binding lists, as written there (§8). Which members a document's
+        // elements hold, only the filter schema knows.
+        JpaBinding<DocRecord> excluded = JpaBinding.builder(DocRecord.class)
+                .fields("items", "items.sku", "items.qty", "name").exclude("items.cost").document("doc").build();
+        p = problem("{\"items\": {\"$size\": 1, \"$not\": {\"$some\": {\"cost\": 1}}}}", excluded);
+        assertEquals(Condition.UNSUPPORTED_OPERATOR, p.condition()); // items holds a private member: $some would compare it
+        p = problem("{\"items[0].cost\": 1}", excluded);
         assertEquals(Condition.UNKNOWN_FIELD, p.condition());
-        assertEquals("/filter/items/$some/sku", p.pointer());
-        // ...and what it could have named are the members of items' elements, as written there (§8).
-        assertEquals(List.of(), p.extra().get("queryableFields"));
-        p = problem("{\"items\": {\"$some\": {\"skew\": \"A1\"}}}",
-                JpaBinding.builder(DocRecord.class).fields("items", "items.sku", "items.qty", "name").document("doc").build());
-        assertEquals(List.of("qty", "sku"), p.extra().get("queryableFields"));
-        // ...at any depth, and through $not.
-        p = problem("{\"items\": {\"$every\": {\"$not\": {\"sku\": \"A1\"}}}}", DOCUMENT);
-        assertEquals("/filter/items/$every/$not/sku", p.pointer());
+        assertEquals(List.of("items", "items.qty", "items.sku", "name"), p.extra().get("queryableFields"));
         // The record's own "sku" is not "items.sku" either.
         p = problem("{\"sku\": \"A1\"}", JpaBinding.builder(DocRecord.class).fields("items.sku").document("doc").build());
         assertEquals("/filter/sku", p.pointer());

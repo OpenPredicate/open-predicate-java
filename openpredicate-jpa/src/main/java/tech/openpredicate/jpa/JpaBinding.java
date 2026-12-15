@@ -17,15 +17,31 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <pre>{@code
  * JpaBinding<Pet> pets = JpaBinding.builder(Pet.class)
- *         .fields("name", "status", "born", "tags", "shelter.*", "vaccinations.vaccine")
+ *         .fields("name", "status", "born", "tags", "shelter.*", "vaccinations")
  *         .field("$$rate", "rate")             // a filter path stored under another attribute name
+ *         .exclude("vaccinations.vetNotes")    // a member of the elements kept private
+ *         .absentWhenNull("born", "vaccinations.boosterDue")
  *         .build();
  * }</pre>
  *
  * <p>{@link #fields()} is the allowlist (§3.5), and it is required: an allowlist nobody configured
- * is one that allows everything. An entry ending in {@code .*} exposes every path under it. A
- * path inside a quantifier is named from the record, so {@code vaccinations.vaccine} for
- * {@code {"vaccinations": {"$some": {"vaccine": "rabies"}}}}.
+ * is one that allows everything. An entry ending in {@code .*} exposes every path under it.
+ * Exposing an array exposes its elements, members included: with {@code vaccinations} listed,
+ * {@code {"vaccinations": {"$some": {"vaccine": "rabies"}}}} is accepted, at every depth of nested
+ * quantifiers, with no entry for {@code vaccinations.vaccine}. For a typed collection, the members
+ * of its elements are their basic attributes, embeddables and collections of those; an
+ * association out of an element, such as a back-reference to the record, leads to another entity
+ * and is exposed only by an entry of its own, named from the record ({@code vaccinations.pet.name}).
+ * A member the elements cannot hold is {@code unknown-field} where the entity model says so; in a
+ * document, only the resource's filter schema knows, and {@link tech.openpredicate.FilterValidator}
+ * checks it there.
+ *
+ * <p>{@link Builder#exclude(String...)} keeps a path private where an entry or an array would
+ * expose it. An excluded path is {@code unknown-field}, and an array or object that holds one
+ * accepts only the operators that reveal nothing of its members: {@code $some}, {@code $every},
+ * {@code $hasAll}, {@code $eq}, {@code $ne}, {@code $in} and {@code $nin} are
+ * {@code unsupported-operator} on it, and the scalar shorthand with them (§3.5). Without
+ * exclusions, an exposed array exposes all of its members.
  *
  * <p>A path whose first key is a persistent attribute of the entity is a <b>typed</b> path: it
  * goes through embeddables, associations to one entity and, with an index, lists with an
@@ -35,12 +51,15 @@ import tools.jackson.databind.node.ObjectNode;
  * Builder#document(String) document}, a {@code jsonb} attribute holding the record as JSON.
  *
  * <p>A column holds one NULL where a record has two states, a member that is null and one that is
- * absent (§4.2). Each typed basic attribute says which one NULL is, and {@code $exists} is
- * answered from that: by default NULL is <b>null</b>, so the member is there whenever the path
- * reaches it; {@link Builder#absentWhenNull(String...)} makes NULL <b>absent</b>; and {@link
- * Builder#presence(String, String)} keeps both, with a boolean attribute that says whether the
- * member is there. A path through an embeddable or an association that is null, or a position a
- * list does not have, reaches nothing (§3.4).
+ * absent (§4.2). By default NULL is reported as <b>null</b>, and {@code $exists} is declined on
+ * the attribute with {@code unsupported-operator}: answering it would be guessing which state
+ * NULL was (§2.1). {@link Builder#absentWhenNull(String...)} says NULL is <b>absent</b>, for a
+ * member the record never holds as null, and {@link Builder#presence(String, String)} keeps both,
+ * with a boolean attribute that says whether the member is there; either way {@code $exists} is
+ * answered exactly. A path through an embeddable or an association that is null, or a position a
+ * list does not have, reaches nothing (§3.4). A collection is never null and always there: a
+ * record without one has an empty one. {@link #declinedOperators(String)} says what a path
+ * declines, so that a capability document can say so too.
  */
 public final class JpaBinding<T> {
 
@@ -52,6 +71,10 @@ public final class JpaBinding<T> {
     final Model.Managed managed;
 
     private final Map<String, Absence> absences;
+    private final Set<String> excluded;
+
+    /** The operators that compare an array's or an object's members, which a private member must not reach (§3.5). */
+    static final Set<String> REVEALING = Set.of("$some", "$every", "$hasAll", "$eq", "$ne", "$in", "$nin");
 
     /** A filter path stored under another attribute path. */
     private record Mapping(List<String> filter, List<String> attribute) {}
@@ -98,12 +121,33 @@ public final class JpaBinding<T> {
             }
         }
 
+        Set<String> excluded = new LinkedHashSet<>();
+        for (String path : builder.excluded) {
+            List<Object> segments = Paths.parse(path);
+            if (segments.size() != Paths.keys(segments).size()) {
+                throw new IllegalArgumentException("\"" + path + "\": exclude a member by its keys, without positions");
+            }
+            Location location = locate(segments);
+            if (location instanceof Nowhere) {
+                throw new IllegalArgumentException("\"" + path + "\" is not a persistent attribute of " + entityType.getName()
+                        + ", and the binding has no document to read it from");
+            }
+            if (location instanceof Attribute attribute) {
+                resolveForCheck(attribute.segments(), path); // a misspelled exclusion would keep nothing private
+            }
+            excluded.add(Paths.keyForm(segments));
+        }
+        this.excluded = Collections.unmodifiableSet(excluded);
+
         Set<String> fields = new LinkedHashSet<>();
         Map<String, String> attributePaths = new LinkedHashMap<>();
         for (String entry : builder.fields) {
             boolean wildcard = entry.endsWith(".*");
             List<Object> segments = Paths.parse(stripWildcard(entry));
             String form = Paths.keyForm(segments) + (wildcard ? ".*" : "");
+            if (excludedAt(Paths.keyForm(segments))) {
+                throw new IllegalArgumentException("\"" + entry + "\" is excluded, and cannot be a field as well");
+            }
             fields.add(form);
             Location location = locate(segments);
             if (location instanceof Nowhere) {
@@ -147,14 +191,17 @@ public final class JpaBinding<T> {
             if (segments.size() != Paths.keys(segments).size()) {
                 throw new IllegalArgumentException("\"" + path + "\": name a member by its keys, without positions");
             }
-            if (!allows(segments)) {
-                throw new IllegalArgumentException("\"" + path + "\" is not one of the binding's fields");
+            if (!exposes(segments)) {
+                throw new IllegalArgumentException("\"" + path + "\" is not one of the binding's fields, nor a member of an array among them");
             }
             if (!(locate(segments) instanceof Attribute attribute)) {
                 throw new IllegalArgumentException("\"" + path + "\" is read from the document, which keeps absent and null apart already");
             }
-            if (!(resolveForCheck(attribute.segments(), path) instanceof Typed.Basic)) {
-                throw new IllegalArgumentException("\"" + path + "\" is not a basic attribute: only a basic attribute's NULL can mean absent");
+            Typed.Value value = resolveForCheck(attribute.segments(), path);
+            boolean object = value instanceof Typed.Composite composite && composite.ref() != null && !composite.element();
+            if (!(value instanceof Typed.Basic) && !(flag == null && object)) {
+                throw new IllegalArgumentException("\"" + path + "\" is not a basic attribute" + (flag == null ? ", an embeddable or an association" : "")
+                        + ": only " + (flag == null ? "their" : "a basic attribute's") + " NULL can mean absent");
             }
             if (flag != null) {
                 List<Object> sibling = new ArrayList<>(attribute.segments());
@@ -192,6 +239,40 @@ public final class JpaBinding<T> {
         return fields;
     }
 
+    /**
+     * Whether a filter may name {@code path} at the record's level (§3.5): an entry lists it, or an
+     * entry ending in {@code .*} is above it, and it is not excluded. A path inside a quantifier is
+     * also exposed by the array it quantifies over.
+     */
+    public boolean isQueryable(String path) {
+        try {
+            return allows(Paths.parse(path));
+        } catch (IllegalArgumentException notAPath) {
+            return false;
+        }
+    }
+
+    /** The paths kept private, in §3.2 form, where an entry or an exposed array would expose them (§3.5). */
+    public Set<String> excluded() {
+        return excluded;
+    }
+
+    /**
+     * The operators this binding declines on {@code path}, whatever the profiles offer (§2.1):
+     * {@code $exists} where a typed attribute's NULL could be either absent or null (§4.2), and
+     * {@code $some}, {@code $every}, {@code $hasAll}, {@code $eq}, {@code $ne}, {@code $in} and
+     * {@code $nin} where the path holds an excluded member (§3.5). A capability document that
+     * lists one of these on the path, or a profile holding one, says more than the compiler does.
+     * Empty for a string that is not a path.
+     */
+    public Set<String> declinedOperators(String path) {
+        try {
+            return declined(Paths.parse(path));
+        } catch (IllegalArgumentException notAPath) {
+            return Set.of();
+        }
+    }
+
     /** The {@code jsonb} attribute paths not stored in typed attributes are read from, if any. */
     public Optional<String> document() {
         return Optional.ofNullable(document);
@@ -210,6 +291,14 @@ public final class JpaBinding<T> {
         } catch (IllegalArgumentException notAPath) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * The filter paths a sort order may name: those {@link #attributePath(String)} translates, in
+     * the order they were listed.
+     */
+    public Set<String> sortableFields() {
+        return attributePaths.keySet();
     }
 
     /**
@@ -274,6 +363,9 @@ public final class JpaBinding<T> {
     /** Whether a filter may name the path {@code segments}, from the record (§3.5). */
     boolean allows(List<Object> segments) {
         String form = Paths.keyForm(segments);
+        if (excludedAt(form)) {
+            return false;
+        }
         if (fields.contains(form)) {
             return true;
         }
@@ -286,6 +378,117 @@ public final class JpaBinding<T> {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a filter may name {@code member} inside a quantifier over {@code array}, which it
+     * may name: exposing an array exposes its elements' members (§3.5), unless one is excluded.
+     * For a typed collection, a path that leaves the element through an association needs an
+     * entry of its own; for one in the document, nothing more is known here.
+     */
+    boolean allowsMember(List<Object> array, List<Object> member) {
+        List<Object> full = Paths.concat(array, member);
+        if (excludedAt(Paths.keyForm(full))) {
+            return false;
+        }
+        if (allows(full)) {
+            return true;
+        }
+        Typed.Plural plural = typedCollection(array);
+        return plural == null || Typed.withinElement(plural.attr(), member);
+    }
+
+    /** Whether {@code segments} is allowed, or a member of an allowed typed collection's elements. */
+    private boolean exposes(List<Object> segments) {
+        if (allows(segments)) {
+            return true;
+        }
+        for (int i = segments.size() - 1; i > 0; i--) {
+            List<Object> array = segments.subList(0, i);
+            if (allows(array) && typedCollection(array) != null) {
+                return allowsMember(array, segments.subList(i, segments.size()));
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The members of an allowed typed collection's elements, as a path inside a quantifier over
+     * it names them (§8): its elements' basic attributes, embeddables and collections of those
+     * that are declared as fields, less the excluded. Empty for an array in the document.
+     */
+    List<String> members(List<Object> array) {
+        Typed.Plural plural = typedCollection(array);
+        Model.Managed element = plural == null ? null : plural.attr().element().managed();
+        if (element == null) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (String name : element.names()) {
+            if (Typed.withinElement(plural.attr(), List.of(name)) && !excludedAt(Paths.keyForm(Paths.append(array, name)))) {
+                out.add(Paths.keyForm(List.of(name)));
+            }
+        }
+        return out;
+    }
+
+    /** The typed collection at {@code segments}, or null if it is not one. */
+    private Typed.Plural typedCollection(List<Object> segments) {
+        if (!(locate(segments) instanceof Attribute attribute)) {
+            return null;
+        }
+        try {
+            return Typed.resolve(managed, null, attribute.segments(), "", true) instanceof Typed.Plural plural ? plural : null;
+        } catch (Typed.Unresolved unresolved) {
+            return null;
+        }
+    }
+
+    private boolean excludedAt(String form) {
+        for (String entry : excluded) {
+            if (form.equals(entry) || form.startsWith(entry + ".")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** What {@link #declinedOperators(String)} says, for the record path {@code segments}. */
+    Set<String> declined(List<Object> segments) {
+        Set<String> out = new LinkedHashSet<>();
+        String form = Paths.keyForm(segments);
+        for (String entry : excluded) {
+            if (entry.startsWith(form + ".")) {
+                out.addAll(REVEALING);
+                break;
+            }
+        }
+        if (conflates(segments)) {
+            out.add("$exists");
+        }
+        return out;
+    }
+
+    /**
+     * Whether the typed member at {@code segments} is stored as a NULL that could be either absent
+     * or null (§4.2): a basic attribute, an embeddable or an association the binding has no
+     * absence for. A position is there or not; a collection is always there.
+     */
+    private boolean conflates(List<Object> segments) {
+        if (!(locate(segments) instanceof Attribute attribute)) {
+            return false; // the document keeps absent and null apart
+        }
+        List<Object> stored = attribute.segments();
+        if (stored.get(stored.size() - 1) instanceof Integer) {
+            return false;
+        }
+        Typed.Value value;
+        try {
+            value = Typed.resolve(managed, null, stored, "", true);
+        } catch (Typed.Unresolved unresolved) {
+            return false; // not a path at all, which compiling it says
+        }
+        return (value instanceof Typed.Basic || value instanceof Typed.Composite) && absence(segments) == null;
     }
 
     /** Where the record path {@code segments} is stored. */
@@ -332,7 +535,8 @@ public final class JpaBinding<T> {
 
     @Override
     public String toString() {
-        return "JpaBinding[" + entityType.getSimpleName() + ", fields=" + fields + (document == null ? "" : ", document=" + document) + "]";
+        return "JpaBinding[" + entityType.getSimpleName() + ", fields=" + fields + (excluded.isEmpty() ? "" : ", excluded=" + excluded)
+                + (document == null ? "" : ", document=" + document) + "]";
     }
 
     /** Configures a {@link JpaBinding}. */
@@ -341,6 +545,7 @@ public final class JpaBinding<T> {
         private final List<String> fields = new ArrayList<>();
         private final Map<String, String> mapped = new LinkedHashMap<>();
         private final Map<String, String> absences = new LinkedHashMap<>();
+        private final List<String> excluded = new ArrayList<>();
         private String document;
 
         private Builder(Class<T> entityType) {
@@ -383,11 +588,29 @@ public final class JpaBinding<T> {
         }
 
         /**
-         * Basic attributes whose NULL means the record has no such member (§4.2): {@code $exists}
-         * is {@code IS NOT NULL}, and the member is never null, so {@code $isNull} is never TRUE.
-         * Each is a filter path among the fields, named by its keys ({@code
-         * vaccinations.boosterDue} for a member of a collection's elements). Without this, NULL
-         * is null.
+         * Paths kept private (§3.5), named from the record by their keys ({@code
+         * vaccinations.vetNotes} for a member of a collection's elements): {@code unknown-field}
+         * where an entry ending in {@code .*} or an exposed array would expose them. An array or
+         * object holding one declines {@code $some}, {@code $every}, {@code $hasAll}, {@code $eq},
+         * {@code $ne}, {@code $in} and {@code $nin}, which would compare it, and keeps
+         * {@code $size}, {@code $exists} and {@code $isNull}. Without any, an exposed array
+         * exposes every member of its elements.
+         */
+        public Builder<T> exclude(String... paths) {
+            for (String path : paths) {
+                excluded.add(java.util.Objects.requireNonNull(path, "path"));
+            }
+            return this;
+        }
+
+        /**
+         * Attributes whose NULL means the record has no such member (§4.2): {@code $exists} is
+         * {@code IS NOT NULL}, and the member is never null, so {@code $isNull} is never TRUE.
+         * Each is a basic attribute, an embeddable or an association, named by its keys as a
+         * filter path: one of the fields, or a member of an array among them ({@code
+         * vaccinations.boosterDue} for a member of a collection's elements). Without this, or
+         * {@link #presence(String, String)}, NULL is null and {@code $exists} is declined on the
+         * attribute: the column cannot say which of the two states it holds.
          */
         public Builder<T> absentWhenNull(String... paths) {
             for (String path : paths) {

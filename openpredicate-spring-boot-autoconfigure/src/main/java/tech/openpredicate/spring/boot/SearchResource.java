@@ -6,18 +6,22 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import org.springframework.core.io.Resource;
 import tech.openpredicate.FilterValidator;
+import tech.openpredicate.Grammar;
 import tech.openpredicate.Limits;
 import tech.openpredicate.StrictJson;
 import tech.openpredicate.jpa.JpaBinding;
 import tech.openpredicate.schema.FilterSchemaGenerator;
 import tech.openpredicate.schema.FilterSchemaOptions;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * One searchable resource: an entity type, the {@link JpaBinding} that says which paths a filter may
@@ -25,6 +29,14 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>Declare one as a bean for full control over the binding, or under {@code openpredicate.resources}
  * in configuration. Instances are immutable.
+ *
+ * <p>The filter schema and capability document say what the resource schema allows; the binding
+ * may accept less. Where it declines an operator on a path it exposes ({@link
+ * JpaBinding#declinedOperators(String)}: {@code $exists} on a column that cannot tell absent from
+ * null, what would compare a private member), the operator is left out of that path in both, and a
+ * profile holding it is left out of {@code profiles}, which lists a profile only where it is
+ * implemented in full (§2.1). The capability document is optional (§2.2): without one, the
+ * endpoint still answers every rejection with what to write instead (§8).
  *
  * <pre>{@code
  * @Bean
@@ -54,8 +66,9 @@ public final class SearchResource<T> {
         this.binding = builder.bindingBuilder.build();
         FilterSchemaGenerator.Result generated = builder.resourceSchema == null ? null
                 : FilterSchemaGenerator.generateFilterSchema(builder.resourceSchema, builder.generatorOptions);
-        this.filterSchema = builder.filterSchema != null ? builder.filterSchema : generated == null ? null : generated.schema();
-        this.capabilities = builder.capabilities != null ? builder.capabilities : generated == null ? null : generated.capabilities();
+        this.filterSchema = asBound(builder.filterSchema != null ? builder.filterSchema : generated == null ? null : generated.schema(), binding);
+        this.capabilities = asBound(builder.capabilities != null ? builder.capabilities : generated == null ? null : generated.capabilities(),
+                binding);
         this.warnings = generated == null ? List.of() : List.copyOf(generated.warnings());
         this.filterMember = builder.filterMember;
         this.validator = FilterValidator.builder()
@@ -132,6 +145,84 @@ public final class SearchResource<T> {
         return new ArrayList<>(out);
     }
 
+    /**
+     * {@code document}, a filter schema or a capability document, less what {@code binding}
+     * declines: the operators it declines on a path are taken out of that path's constraint, or
+     * its {@code operators}, and a profile holding one out of {@code profiles}.
+     */
+    static JsonNode asBound(JsonNode document, JpaBinding<?> binding) {
+        if (document == null) {
+            return null;
+        }
+        ObjectNode out = (ObjectNode) document.deepCopy();
+        Set<String> declined = new LinkedHashSet<>();
+        if (out.has("fields")) {
+            for (Map.Entry<String, JsonNode> field : out.get("fields").properties()) {
+                if (binding.isQueryable(field.getKey()) && field.getValue().get("operators") instanceof ArrayNode operators) {
+                    remove(operators, binding.declinedOperators(field.getKey()), declined);
+                }
+            }
+        } else {
+            constraints(out, out, "", binding, declined);
+        }
+        if (!declined.isEmpty() && out.get("profiles") instanceof ArrayNode profiles) {
+            JsonNode grouping = Grammar.schema().get("x-profiles");
+            for (int i = profiles.size() - 1; i >= 0; i--) {
+                for (JsonNode op : grouping.path(profiles.get(i).asString())) {
+                    if (declined.contains(op.asString())) {
+                        profiles.remove(i);
+                        break;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Takes what the binding declines out of each path's constraint in a filter schema, inside quantifiers too. */
+    private static void constraints(ObjectNode root, JsonNode filter, String prefix, JpaBinding<?> binding, Set<String> declined) {
+        for (Map.Entry<String, JsonNode> member : filter.path("properties").properties()) {
+            String name = member.getKey();
+            if (name.startsWith("$") && !name.startsWith("$$")) {
+                continue;
+            }
+            String path = prefix.isEmpty() ? name : prefix + "." + (name.startsWith("$$") ? name.substring(1) : name);
+            if (prefix.isEmpty() && !binding.isQueryable(path)) {
+                continue; // the compiler answers unknown-field, whatever the schema says
+            }
+            if (!(deref(root, member.getValue().has("then") ? member.getValue().get("then") : member.getValue()) instanceof ObjectNode constraint)
+                    || !(constraint.get("properties") instanceof ObjectNode operators)) {
+                continue;
+            }
+            Set<String> no = binding.declinedOperators(path);
+            for (String op : no) {
+                if (operators.remove(op) != null) {
+                    declined.add(op);
+                }
+            }
+            for (String quantifier : List.of("$some", "$every")) {
+                JsonNode element = operators.has(quantifier) ? deref(root, operators.get(quantifier)) : null;
+                if (element != null && element.path("properties").propertyNames().stream().anyMatch(n -> !n.startsWith("$") || n.startsWith("$$"))) {
+                    constraints(root, element, path, binding, declined);
+                }
+            }
+        }
+    }
+
+    private static JsonNode deref(JsonNode root, JsonNode schema) {
+        JsonNode ref = schema.get("$ref");
+        return ref != null && ref.asString().startsWith("#/$defs/") ? root.path("$defs").get(ref.asString().substring("#/$defs/".length())) : schema;
+    }
+
+    private static void remove(ArrayNode operators, Set<String> no, Set<String> declined) {
+        for (int i = operators.size() - 1; i >= 0; i--) {
+            if (no.contains(operators.get(i).asString())) {
+                declined.add(operators.get(i).asString());
+                operators.remove(i);
+            }
+        }
+    }
+
     /** Configures a {@link SearchResource}. */
     public static final class Builder<T> {
         private final String name;
@@ -206,7 +297,12 @@ public final class SearchResource<T> {
             return this;
         }
 
-        /** Serves {@code POST path} for this resource, and its capabilities under it. */
+        /**
+         * Serves {@code POST path} for this resource, and, for {@code /pets/search}, its capability
+         * document at {@code GET /pets/capabilities} and its filter schema at {@code GET
+         * /pets/filter-schema}: the collection's path, which is {@code path} without a trailing
+         * {@code /search}, with {@code /capabilities} appended (§2.2).
+         */
         public Builder<T> endpoint(String path) {
             this.endpoint = path;
             return this;

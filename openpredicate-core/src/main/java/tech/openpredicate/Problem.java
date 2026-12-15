@@ -7,7 +7,9 @@ import java.util.Map;
 /**
  * A rejected filter: one of the five §8 conditions, a JSON Pointer into the request body, and the
  * recovery members §8 recommends ({@code queryableFields} for {@code unknown-field},
- * {@code accepted} for {@code invalid-operand}).
+ * {@code acceptedOperators} for {@code unsupported-operator}, {@code accepted} for
+ * {@code invalid-operand}). The pointer is null for a problem with something outside the body,
+ * such as a query parameter, which it then leaves out of {@link #toMap()}.
  */
 public class Problem extends RuntimeException {
 
@@ -51,7 +53,9 @@ public class Problem extends RuntimeException {
         out.put("title", condition.title());
         out.put("status", 400);
         out.put("detail", detail);
-        out.put("pointer", pointer);
+        if (pointer != null) {
+            out.put("pointer", pointer);
+        }
         out.putAll(extra);
         return out;
     }

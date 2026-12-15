@@ -1,5 +1,6 @@
 package tech.openpredicate.jpa;
 
+import jakarta.persistence.Entity;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
@@ -21,8 +22,8 @@ import tools.jackson.databind.JsonNode;
  * value is compared with.
  *
  * <p>A typed attribute stores an absent value and a null one in one NULL, and the binding says
- * which one it is (§4.2, {@link JpaBinding.Absence}): null by default, absent with {@code
- * absentWhenNull}, and either with a presence flag. A member is there when every embeddable and
+ * which one it is (§4.2, {@link JpaBinding.Absence}): null by default, where the compiler declines
+ * {@code $exists}; absent with {@code absentWhenNull}; and either with a presence flag. A member is there when every embeddable and
  * association on its path is, and every position (§3.4), and its own attribute says so; that is
  * what {@code $exists} tests, and {@code $isNull} is UNKNOWN where it fails. A collection
  * attribute is never null: a record without one has an empty array. An operand of a class the
@@ -168,7 +169,8 @@ final class Typed {
         }
         boolean element = !path.isEmpty() && path.get(path.size() - 1).attr() == null;
         boolean positioned = path.stream().anyMatch(step -> step.attr() == null);
-        return new Composite(positioned ? null : r -> walk(r, r.base, path, 0, Object.class, null), what, presence(path, null), element);
+        JpaBinding.Absence leaf = element || positioned ? null : absence;
+        return new Composite(positioned ? null : r -> walk(r, r.base, path, 0, Object.class, null), what, presence(path, leaf), element);
     }
 
     // -- presence (§3.4, §4.2) ----------------------------------------------------------------------
@@ -208,10 +210,12 @@ final class Typed {
                     if (!last) {
                         all.add(r.cb.isNotNull(from.get(attr.name())));
                         from = r.join(from, attr.name());
+                    } else if (absence != null) {
+                        all.add(r.cb.isNotNull(from.get(attr.name()))); // absentWhenNull: a NULL embeddable is absent
                     }
                 }
                 case TO_ONE -> {
-                    if (!last) {
+                    if (!last || absence != null) {
                         from = r.join(from, attr.name());
                         all.add(r.cb.isNotNull(from));
                     }
@@ -234,6 +238,47 @@ final class Typed {
             }
         }
         return all.isEmpty() ? null : r.cb.and(all.toArray(Predicate[]::new));
+    }
+
+    /**
+     * Whether {@code member}, a path inside a quantifier over {@code collection}, stays among the
+     * members its elements hold (§3.5): basic attributes, embeddables, and collections of those.
+     * An association leads out of the element to another entity, and is not one of its members.
+     * A path that names no attribute is left to resolving it, which says so.
+     */
+    static boolean withinElement(Model.Attr collection, List<Object> member) {
+        Object state = collection;
+        for (Object segment : member) {
+            if (state instanceof Model.Attr c) {
+                Model.Element element = c.element();
+                if (segment instanceof Integer) {
+                    state = element.managed() != null ? element.managed() : element.basic();
+                    continue;
+                }
+                state = element.managed(); // a key after a collection names a member of its elements
+            }
+            if (!(state instanceof Model.Managed m) || segment instanceof Integer) {
+                return true; // into a scalar, or an index into an object: nothing
+            }
+            Model.Attr attr = m.attribute((String) segment);
+            if (attr == null) {
+                return true;
+            }
+            switch (attr.kind()) {
+                case TO_ONE -> {
+                    return false;
+                }
+                case COLLECTION -> {
+                    if (attr.element().type().isAnnotationPresent(Entity.class)) {
+                        return false;
+                    }
+                    state = attr;
+                }
+                case EMBEDDED -> state = attr.target();
+                default -> state = attr.basic();
+            }
+        }
+        return true;
     }
 
     /** {@code $exists} (§4.2): never UNKNOWN. */
@@ -479,14 +524,6 @@ final class Typed {
     }
 
     // -- strings (§5.5, §5.6) ---------------------------------------------------------------------
-
-    /** Whether the string operators can be answered here. */
-    static void checkStrings(Basic v, String op, String at) {
-        if (v.type().temporal()) {
-            throw new Problem(Condition.UNSUPPORTED_OPERATOR, op + " is not available on " + v.what()
-                    + ", which is stored as a date, not as text.", at);
-        }
-    }
 
     @SuppressWarnings("unchecked")
     static Clause like(Basic v, String pattern, boolean fold, String at) {

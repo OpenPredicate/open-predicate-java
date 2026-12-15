@@ -46,8 +46,11 @@ public final class Options {
         private Builder() {}
 
         /**
-         * A subset of {@link OpenPredicateSpecifications#IMPLEMENTED_PROFILES}. {@code core} is
-         * always included, because this compiler implements it in full. §2.1 no longer requires it.
+         * A subset of {@link OpenPredicateSpecifications#IMPLEMENTED_PROFILES}: what the compiler
+         * offers, not what a capability document may claim. {@code core} is always included. The
+         * binding may still decline part of a profile on a path, {@code $exists} on a column that
+         * cannot tell absent from null among them ({@link JpaBinding#declinedOperators(String)}),
+         * and a capability document then leaves that profile out of {@code profiles} (§2.1).
          *
          * @throws IllegalArgumentException for a profile this compiler does not implement
          */

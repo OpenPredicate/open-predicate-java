@@ -23,7 +23,9 @@ import tools.jackson.databind.JsonNode;
 /**
  * The specification's conformance vectors for every implemented profile, through three bindings
  * of the same ten records: all of it in a {@code jsonb} document; a document with four paths
- * promoted to typed columns; and typed attributes only, with no document.
+ * promoted to typed columns; and typed attributes only, with no document. The document and typed
+ * bindings run them again listing only the arrays, not their elements' members, which exposing
+ * an array exposes (§3.5).
  */
 class ConformanceTest {
 
@@ -35,13 +37,23 @@ class ConformanceTest {
             .fields(FIELDS.toArray(String[]::new)).document("doc").build();
     static final JpaBinding<HybridRecord> HYBRID = JpaBinding.builder(HybridRecord.class)
             .fields(FIELDS.toArray(String[]::new)).document("doc").build();
-    static final JpaBinding<TypedRecord> TYPED = JpaBinding.builder(TypedRecord.class)
-            .fields(FIELDS.stream().filter(f -> !f.equals("notes") && !f.startsWith("notes.")).toArray(String[]::new))
-            .field("$$rate", "rate")
-            .field("size\\.raw", "sizeRaw")
-            .absentWhenNull("species", "born", "shelter.capacity", "vaccinations.boosterDue", "$$rate", "size\\.raw")
-            .presence("microchip", "microchipPresent")
-            .build();
+    static final JpaBinding<TypedRecord> TYPED = typed(FIELDS);
+
+    /** Each array, and none of its elements' members. */
+    static final Set<String> ARRAYS_ONLY = Records.keyPaths(RECORDS, false);
+    static final JpaBinding<DocRecord> DOCUMENT_ARRAYS_ONLY = JpaBinding.builder(DocRecord.class)
+            .fields(ARRAYS_ONLY.toArray(String[]::new)).document("doc").build();
+    static final JpaBinding<TypedRecord> TYPED_ARRAYS_ONLY = typed(ARRAYS_ONLY);
+
+    static JpaBinding<TypedRecord> typed(Set<String> fields) {
+        return JpaBinding.builder(TypedRecord.class)
+                .fields(fields.stream().filter(f -> !f.equals("notes") && !f.startsWith("notes.")).toArray(String[]::new))
+                .field("$$rate", "rate")
+                .field("size\\.raw", "sizeRaw")
+                .absentWhenNull("species", "born", "shelter.capacity", "vaccinations.boosterDue", "$$rate", "size\\.raw")
+                .presence("microchip", "microchipPresent")
+                .build();
+    }
 
     /**
      * The vectors the typed binding rejects, and the problem it rejects each with. A typed
@@ -112,28 +124,86 @@ class ConformanceTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("vectors")
     void typed(String title, JsonNode vector) {
+        typed(vector, TYPED);
+    }
+
+    /**
+     * §3.5: a member named beneath an index is a path of its own, which exposing the array does
+     * not expose; only a path inside a quantifier is exposed with it.
+     */
+    static final Map<String, Rejected> ARRAYS_ONLY_REJECTS = Map.of("b04", new Rejected(Condition.UNKNOWN_FIELD,
+            "/filter/vaccinations[0].vaccine", "vaccinations[0].vaccine is not a path inside a quantifier, and is not listed"));
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("vectors")
+    void documentListingOnlyTheArrays(String title, JsonNode vector) {
+        if (rejectedListingOnlyTheArrays(vector, DOCUMENT_ARRAYS_ONLY)) {
+            return;
+        }
+        assertEquals(expected(vector),
+                Postgres.ids(DocRecord.class, OpenPredicateSpecifications.compile(vector.get("filter"), DOCUMENT_ARRAYS_ONLY), "pets"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("vectors")
+    void typedListingOnlyTheArrays(String title, JsonNode vector) {
+        if (rejectedListingOnlyTheArrays(vector, TYPED_ARRAYS_ONLY)) {
+            return;
+        }
+        typed(vector, TYPED_ARRAYS_ONLY);
+    }
+
+    static boolean rejectedListingOnlyTheArrays(JsonNode vector, JpaBinding<?> binding) {
+        Rejected rejected = ARRAYS_ONLY_REJECTS.get(vector.get("id").asString());
+        if (rejected == null) {
+            return false;
+        }
+        Problem problem = assertThrows(Problem.class, () -> OpenPredicateSpecifications.compile(vector.get("filter"), binding), rejected.why());
+        assertEquals(rejected.condition(), problem.condition(), problem.detail());
+        assertEquals(rejected.pointer(), problem.pointer());
+        return true;
+    }
+
+    @Test
+    void theArraysOnlyBindingsListNoMemberOfAnElement() {
+        assertTrue(FIELDS.contains("vaccinations.vaccine"), FIELDS.toString());
+        assertTrue(ARRAYS_ONLY.contains("vaccinations") && !ARRAYS_ONLY.contains("vaccinations.vaccine"), ARRAYS_ONLY.toString());
+    }
+
+    static void typed(JsonNode vector, JpaBinding<TypedRecord> binding) {
         String id = vector.get("id").asString();
         Rejected rejected = TYPED_REJECTS.get(id);
         if (rejected != null) {
-            Problem problem = assertThrows(Problem.class, () -> OpenPredicateSpecifications.compile(vector.get("filter"), TYPED), rejected.why());
+            Problem problem = assertThrows(Problem.class, () -> OpenPredicateSpecifications.compile(vector.get("filter"), binding), rejected.why());
             assertEquals(rejected.condition(), problem.condition(), problem.detail());
             assertEquals(rejected.pointer(), problem.pointer());
             return;
         }
-        assertEquals(expected(vector), Postgres.ids(TypedRecord.class, OpenPredicateSpecifications.compile(vector.get("filter"), TYPED), null));
+        assertEquals(expected(vector), Postgres.ids(TypedRecord.class, OpenPredicateSpecifications.compile(vector.get("filter"), binding), null));
     }
 
     /**
      * Presence beyond the vectors, through positions, flags and embeddables: the typed binding
-     * answers as the document does, which keeps absent and null apart by construction.
+     * answers as the document does, which keeps absent and null apart by construction. Where the
+     * typed binding has no absence for a column, it declines {@code $exists} instead (§4.2).
      */
     @ParameterizedTest(name = "{0}")
     @MethodSource
     void presence(String filter) {
         JsonNode parsed = Spec.parse(filter);
         List<String> truth = Postgres.ids(DocRecord.class, OpenPredicateSpecifications.compile(parsed, DOCUMENT), "pets");
+        if (filter.contains("$exists") && UNDECLARED.stream().anyMatch(path -> filter.startsWith("{\"" + path + "\"")
+                || filter.startsWith("{\"$not\": {\"" + path + "\""))) {
+            Problem problem = assertThrows(Problem.class, () -> OpenPredicateSpecifications.compile(parsed, TYPED));
+            assertEquals(Condition.UNSUPPORTED_OPERATOR, problem.condition(), problem.detail());
+            assertTrue(problem.pointer().endsWith("/$exists"), problem.pointer());
+            return;
+        }
         assertEquals(truth, Postgres.ids(TypedRecord.class, OpenPredicateSpecifications.compile(parsed, TYPED), null));
     }
+
+    /** The typed binding's columns with no absence: NULL is null, and $exists is declined. */
+    static final List<String> UNDECLARED = List.of("shelter.city", "vaccinations[0].vaccine");
 
     static Stream<String> presence() {
         List<String> out = new ArrayList<>();
@@ -169,6 +239,7 @@ class ConformanceTest {
     void theExclusionsNameRealVectors() {
         Set<String> ids = vectors().map(a -> ((JsonNode) a.get()[1]).get("id").asString()).collect(Collectors.toCollection(TreeSet::new));
         assertTrue(ids.containsAll(TYPED_REJECTS.keySet()), TYPED_REJECTS.keySet() + " in " + ids);
+        assertTrue(ids.containsAll(ARRAYS_ONLY_REJECTS.keySet()), ARRAYS_ONLY_REJECTS.keySet() + " in " + ids);
     }
 
     @Test

@@ -53,6 +53,72 @@ class AutoConfigurationTest {
                 });
     }
 
+    private static String petSchema() {
+        return SearchEndpointTest.specRoot().resolve("examples/pet.schema.json").toUri().toString();
+    }
+
+    private static List<String> strings(tools.jackson.databind.JsonNode array) {
+        List<String> out = new java.util.ArrayList<>();
+        array.forEach(n -> out.add(n.asString()));
+        return out;
+    }
+
+    /** §2.1, §4.2: a column that cannot tell absent from null declines $exists, and the documents say so. */
+    @Test
+    void aProfileIsListedOnlyWhereTheBindingImplementsItInFull() {
+        runner.withPropertyValues(
+                        "openpredicate.resources.pets.entity=" + Pet.class.getName(),
+                        "openpredicate.resources.pets.fields=name,status,species,born",
+                        "openpredicate.resources.pets.absent-when-null=born",
+                        "openpredicate.resources.pets.resource-schema=" + petSchema())
+                .run(context -> {
+                    SearchResource<?> pets = context.getBean(SearchResources.class).byName("pets").orElseThrow();
+                    tools.jackson.databind.JsonNode capabilities = pets.capabilities().orElseThrow();
+                    assertThat(strings(capabilities.get("profiles"))).doesNotContain("core").contains("strings", "ranges", "collections");
+                    assertThat(strings(capabilities.at("/fields/species/operators"))).doesNotContain("$exists").contains("$eq", "$unknownAs");
+                    assertThat(strings(capabilities.at("/fields/born/operators"))).contains("$exists");
+                    // Not exposed, so not the binding's to decline: the compiler answers unknown-field.
+                    assertThat(strings(capabilities.at("/fields/weightKg/operators"))).contains("$exists");
+                    assertThat(pets.filterSchema().orElseThrow().at("/$defs/C_species/properties").has("$exists")).isFalse();
+                    assertThat(pets.filterSchema().orElseThrow().at("/$defs/C_born/properties").has("$exists")).isTrue();
+                    // The validator rejects it before the compiler would, saying what is accepted there (§8).
+                    tech.openpredicate.Problem problem = pets.validator()
+                            .validate(StrictJson.parse("{\"species\": {\"$exists\": true}}")).orElseThrow();
+                    assertThat(problem.condition()).isEqualTo(Condition.UNSUPPORTED_OPERATOR);
+                    assertThat(problem.pointer()).isEqualTo("/filter/species/$exists");
+                    assertThat(problem.detail()).doesNotContain("core");
+                    assertThat(strings(StrictJson.MAPPER.valueToTree(problem.extra().get("acceptedOperators"))))
+                            .isEqualTo(strings(capabilities.at("/fields/species/operators")));
+                });
+        runner.withPropertyValues(
+                        "openpredicate.resources.pets.entity=" + Pet.class.getName(),
+                        "openpredicate.resources.pets.fields=name,status,species,born",
+                        "openpredicate.resources.pets.absent-when-null=species,born",
+                        "openpredicate.resources.pets.resource-schema=" + petSchema())
+                .run(context -> assertThat(strings(context.getBean(SearchResources.class).byName("pets").orElseThrow()
+                        .capabilities().orElseThrow().get("profiles"))).contains("core"));
+    }
+
+    /** §3.5: an excluded member keeps the array it is in from what would compare it. */
+    @Test
+    void anExcludedMemberIsDeclaredInConfiguration() {
+        runner.withPropertyValues(
+                        "openpredicate.resources.pets.entity=" + Pet.class.getName(),
+                        "openpredicate.resources.pets.fields=name,status,vaccinations",
+                        "openpredicate.resources.pets.exclude=vaccinations.boosterDue",
+                        "openpredicate.resources.pets.resource-schema=" + petSchema())
+                .run(context -> {
+                    SearchResource<?> pets = context.getBean(SearchResources.class).byName("pets").orElseThrow();
+                    assertThat(pets.binding().excluded()).containsExactly("vaccinations.boosterDue");
+                    tools.jackson.databind.JsonNode capabilities = pets.capabilities().orElseThrow();
+                    assertThat(strings(capabilities.at("/fields/vaccinations/operators")))
+                            .doesNotContain("$some", "$every", "$eq", "$ne").contains("$size", "$exists");
+                    assertThat(strings(capabilities.get("profiles"))).doesNotContain("collections", "core");
+                    assertThat(pets.validator().validate(StrictJson.parse("{\"vaccinations\": {\"$some\": {\"vaccine\": \"rabies\"}}}"))
+                            .orElseThrow().condition()).isEqualTo(Condition.UNSUPPORTED_OPERATOR);
+                });
+    }
+
     @Test
     void anEndpointIsOptIn() {
         runner.withPropertyValues("openpredicate.resources.pets.entity=" + Pet.class.getName(), "openpredicate.resources.pets.fields=name")

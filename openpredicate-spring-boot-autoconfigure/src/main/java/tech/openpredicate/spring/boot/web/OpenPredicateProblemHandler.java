@@ -14,7 +14,7 @@ import tech.openpredicate.Problem;
 /**
  * A rejected filter as RFC 9457 problem details (§8): the condition's {@code type} URI and title,
  * the JSON Pointer at the offending clause, and the recovery members ({@code queryableFields},
- * {@code accepted}).
+ * {@code acceptedOperators}, {@code accepted}).
  */
 @RestControllerAdvice
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -29,7 +29,9 @@ public class OpenPredicateProblemHandler {
         ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, problem.detail());
         detail.setType(URI.create(problem.condition().type()));
         detail.setTitle(problem.condition().title());
-        detail.setProperty("pointer", problem.pointer());
+        if (problem.pointer() != null) {
+            detail.setProperty("pointer", problem.pointer());
+        }
         problem.extra().forEach(detail::setProperty);
         return detail;
     }

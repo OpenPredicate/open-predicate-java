@@ -106,6 +106,8 @@ class PetsApiTest {
         Response rejected = post("/pets/search?sort=internalNotes", "{}");
         assertThat(rejected.status()).isEqualTo(400);
         assertThat(rejected.body().get("type").asString()).isEqualTo("https://openpredicate.tech/problems/unknown-field");
+        assertThat(rejected.body().get("parameter").asString()).isEqualTo("sort");
+        assertThat(strings(rejected.body().get("queryableFields"))).contains("name").doesNotContain("internalNotes");
     }
 
     @Test

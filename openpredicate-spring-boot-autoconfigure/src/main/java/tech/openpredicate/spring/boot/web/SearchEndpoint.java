@@ -159,14 +159,17 @@ public final class SearchEndpoint<T> {
 
     /**
      * Sorting is limited to the binding's plain fields: sorting by any other attribute would let a
-     * client learn about a value it may not filter on, one comparison at a time.
+     * client learn about a value it may not filter on, one comparison at a time. A field it cannot
+     * sort by is {@code unknown-field}. The {@code sort} parameter is not in the request body, so
+     * there is no JSON Pointer to it: the problem names the {@code parameter} instead, and lists
+     * the fields it can sort by as {@code queryableFields}.
      */
     private Sort sort(Sort requested) {
         List<Sort.Order> orders = new ArrayList<>();
         for (Sort.Order order : requested) {
             String attribute = resource.binding().attributePath(order.getProperty()).orElseThrow(() -> new Problem(
-                    Condition.UNKNOWN_FIELD, "\"" + order.getProperty() + "\" is not a sortable field.", "",
-                    Map.of("queryableFields", List.copyOf(resource.binding().fields()))));
+                    Condition.UNKNOWN_FIELD, "\"" + order.getProperty() + "\" is not a sortable field.", null,
+                    Map.of("parameter", "sort", "queryableFields", List.copyOf(resource.binding().sortableFields()))));
             orders.add(order.withProperty(attribute));
         }
         return Sort.by(orders);
