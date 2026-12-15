@@ -47,7 +47,7 @@ public final class Options {
 
         /**
          * A subset of {@link OpenPredicateSpecifications#IMPLEMENTED_PROFILES}. {@code core} is
-         * always included: a conforming implementation implements it in full (§2.1).
+         * always included, because this compiler implements it in full. §2.1 no longer requires it.
          *
          * @throws IllegalArgumentException for a profile this compiler does not implement
          */
