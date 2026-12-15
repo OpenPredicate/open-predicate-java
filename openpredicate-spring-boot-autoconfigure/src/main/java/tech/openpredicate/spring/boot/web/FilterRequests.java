@@ -14,8 +14,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
- * From a request body to a {@link Specification}: read strictly (§2.3), validate in two stages,
- * compile with the resource's binding. Every rejection is a {@link Problem}.
+ * From a request body to a {@link Specification}: read strictly (§2.3), validate (the grammar, the
+ * §7 limits, the filter schema, the §5.5 escapes), and compile with the resource's binding. Every
+ * rejection is a {@link Problem}.
  */
 public final class FilterRequests {
 

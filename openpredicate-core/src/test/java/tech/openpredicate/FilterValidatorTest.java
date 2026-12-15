@@ -108,6 +108,89 @@ class FilterValidatorTest {
         assertThrows(Problem.class, () -> PETS.check(StrictJson.parse("{\"colour\": \"red\"}")));
     }
 
+    private static List<String> strings(JsonNode array) {
+        List<String> out = new java.util.ArrayList<>();
+        array.forEach(n -> out.add(n.asString()));
+        return out;
+    }
+
+    /** §8: an unsupported-operator names what is accepted where the clause was written. */
+    @Test
+    void aDeclinedOperatorSaysWhatIsAcceptedThere() {
+        JsonNode capabilities = Spec.json("examples", "pet.capabilities.json");
+        Problem p = PETS.validate(StrictJson.parse("{\"name\": {\"$regex\": \"^A\"}}")).orElseThrow();
+        assertEquals(strings(capabilities.get("fields").get("name").get("operators")), p.extra().get("acceptedOperators"));
+        assertEquals("$regex is not available on this field. This endpoint offers core, strings, ranges, collections.", p.detail());
+        // Inside a quantifier: the operators on the member of the element.
+        p = PETS.validate(StrictJson.parse("{\"vaccinations\": {\"$some\": {\"vaccine\": {\"$like\": \"r%\"}}}}")).orElseThrow();
+        assertEquals(Condition.UNSUPPORTED_OPERATOR, p.condition());
+        assertEquals("/filter/vaccinations/$some/vaccine/$like", p.pointer());
+        assertEquals(List.of("$eq", "$ne", "$in", "$nin", "$not"), p.extra().get("acceptedOperators"));
+        // An array of scalars: the operators on an element.
+        p = PETS.validate(StrictJson.parse("{\"tags\": {\"$some\": {\"$gt\": \"a\"}}}")).orElseThrow();
+        assertEquals("/filter/tags/$some/$gt", p.pointer());
+        assertTrue(((List<?>) p.extra().get("acceptedOperators")).contains("$like"));
+        assertTrue(!((List<?>) p.extra().get("acceptedOperators")).contains("$gt"));
+    }
+
+    /** §8: a declined logical operator is answered with the logical operators accepted. */
+    @Test
+    void aDeclinedLogicalOperatorSaysWhichAreAccepted() {
+        tech.openpredicate.schema.FilterSchemaGenerator.Result noOr = tech.openpredicate.schema.FilterSchemaGenerator.generateFilterSchema(
+                Spec.json("examples", "pet.schema.json"), tech.openpredicate.schema.FilterSchemaOptions.builder().dropOperators("$or").build());
+        FilterValidator validator = FilterValidator.builder().filterSchema(noOr.schema()).capabilities(noOr.capabilities()).build();
+        Problem p = validator.validate(StrictJson.parse("{\"$and\": [{\"$or\": [{\"name\": \"Ada\"}]}]}")).orElseThrow();
+        assertEquals(Condition.UNSUPPORTED_OPERATOR, p.condition());
+        assertEquals("/filter/$and/0/$or", p.pointer());
+        assertTrue(p.detail().startsWith("$or is not accepted in a filter here."), p.detail());
+        assertEquals(strings(noOr.capabilities().get("logicalOperators")), p.extra().get("acceptedOperators"));
+        assertEquals(List.of("$and", "$nor", "$not"), p.extra().get("acceptedOperators"));
+    }
+
+    /** §8: an unknown path inside a quantifier is answered with the members its elements hold, as written there. */
+    @Test
+    void anUnknownMemberOfAnElementIsAnsweredWithTheElementsMembers() {
+        Problem p = PETS.validate(StrictJson.parse("{\"vaccinations\": {\"$some\": {\"brand\": \"x\"}}}")).orElseThrow();
+        assertEquals(Condition.UNKNOWN_FIELD, p.condition());
+        assertEquals("/filter/vaccinations/$some/brand", p.pointer());
+        assertEquals(List.of("vaccine", "administeredAt", "boosterDue"), p.extra().get("queryableFields"));
+        p = PETS.validate(StrictJson.parse("{\"$or\": [{\"vaccinations\": {\"$every\": {\"$not\": {\"vaccine.name\": \"x\"}}}}]}")).orElseThrow();
+        assertEquals("/filter/$or/0/vaccinations/$every/$not/vaccine.name", p.pointer());
+        assertEquals(List.of("vaccine", "administeredAt", "boosterDue"), p.extra().get("queryableFields"));
+        // At the top level, still the record's fields.
+        assertTrue(((List<?>) PETS.validate(StrictJson.parse("{\"vaccine\": \"rabies\"}")).orElseThrow().extra().get("queryableFields"))
+                .contains("vaccinations"));
+    }
+
+    /** §7: the clauses and nesting inside $some and $every count like any other. */
+    @Test
+    void quantifiedClausesCountTowardTheLimits() {
+        String nine = "{\"vaccine\": \"rabies\"}";
+        for (int i = 0; i < 8; i++) {
+            nine = "{\"$not\": " + nine + "}";
+        }
+        String deep = "{\"$not\": " + nine + "}";
+        // The record's level, the quantifier's, and nine or ten levels inside it.
+        assertTrue(PETS.validate(StrictJson.parse("{\"vaccinations\": {\"$some\": " + nine + "}}")).isEmpty(), "ten deep is within the limit");
+        Problem p = PETS.validate(StrictJson.parse("{\"vaccinations\": {\"$some\": " + deep + "}}")).orElseThrow();
+        assertEquals(Condition.QUERY_TOO_COMPLEX, p.condition(), p.detail());
+        assertEquals("/filter", p.pointer());
+        // Through a field-level $not too.
+        assertEquals(Condition.QUERY_TOO_COMPLEX, PETS.validate(StrictJson.parse(
+                "{\"vaccinations\": {\"$not\": {\"$every\": " + deep + "}}}")).orElseThrow().condition());
+
+        String many = IntStream.range(0, 100).mapToObj(n -> "{\"vaccine\": \"rabies\"}").reduce((a, b) -> a + "," + b).orElseThrow();
+        p = PETS.validate(StrictJson.parse("{\"vaccinations\": {\"$some\": {\"$or\": [" + many + "]}}}")).orElseThrow();
+        assertEquals(Condition.QUERY_TOO_COMPLEX, p.condition());
+        assertTrue(p.detail().contains("102 clauses"), p.detail());
+        // Over an array of scalars, the element's constraint is a clause.
+        String tags = IntStream.range(0, 50).mapToObj(n -> "{\"tags\": {\"$some\": {\"$eq\": \"t" + n + "\"}}}")
+                .reduce((a, b) -> a + "," + b).orElseThrow();
+        p = PETS.validate(StrictJson.parse("{\"$and\": [" + tags + "]}")).orElseThrow();
+        assertEquals(Condition.QUERY_TOO_COMPLEX, p.condition());
+        assertTrue(p.detail().contains("101 clauses"), p.detail());
+    }
+
     @Test
     void escapes() {
         assertTrue(FilterValidator.wellEscaped("a\\%b\\_c\\\\"));

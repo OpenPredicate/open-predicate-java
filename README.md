@@ -11,9 +11,10 @@ here.
 
 | Module | What it is |
 | --- | --- |
-| `openpredicate-core` | Strict parsing (§2.3), two-stage validation with the §7 limits, the five §8 problems, and the per-resource filter-schema generator. Jackson 3 and a JSON Schema validator; no framework. |
+| `openpredicate-core` | Strict parsing (§2.3), validation in four stages (the grammar, the §7 limits, the resource's filter schema, the §5.5 escapes), the five §8 problems, and the per-resource filter-schema generator. Jackson 3 and a JSON Schema validator; no framework. |
 | `openpredicate-jpa` | Compiles a validated filter to a Spring Data JPA `Specification<T>`, over typed entity attributes and a PostgreSQL `jsonb` document. Hibernate ORM 7, PostgreSQL. |
-| `openpredicate-spring-boot-starter` | Spring Boot 4 auto-configuration: search resources from configuration or beans, an `@OpenPredicateFilter` argument resolver, §8 problems as `ProblemDetail`, and an opt-in search endpoint. |
+| `openpredicate-spring-boot-autoconfigure` | Spring Boot 4 auto-configuration: search resources from configuration or beans, an `@OpenPredicateFilter` argument resolver, §8 problems as `ProblemDetail`, and an opt-in search endpoint. |
+| `openpredicate-spring-boot-starter` | The dependency to add: the auto-configuration, Spring Data JPA and Spring MVC, and no code of its own. |
 | `examples/spring-boot-search` | An example, never published: a search API over Spring Data JPA declared entirely in `application.yaml`, with its capability document and filter schema, plus an endpoint of the application's own that takes the same filter through `@OpenPredicateFilter`. See [its README](examples/spring-boot-search/README.md). |
 | `examples/spring-ai-mcp` | An example, never published: a Spring AI MCP server whose `search_pets` tool takes a filter, with the generated filter schema as its input schema and every rejection an `isError` result carrying the §8 problem. See [its README](examples/spring-ai-mcp/README.md). |
 
@@ -22,7 +23,7 @@ here.
 ```java
 FilterValidator validator = FilterValidator.builder()
         .filterSchema(petFilterSchema)          // generated: npx @open-predicate/open-predicate pet.schema.json
-        .capabilities(petCapabilities)          // its limits and profiles are used
+        .capabilities(petCapabilities)          // optional (§2.2): its limits and profiles are used
         .build();
 
 JsonNode body = StrictJson.parse(requestBody);  // a repeated member name is malformed-query
@@ -31,10 +32,15 @@ problem.map(Problem::toMap);                    // application/problem+json, SPE
 ```
 
 `FilterValidator` checks the published grammar first, then the §7 limits, then the resource's
-generated filter schema, so that a misspelled operator (`malformed-query`), an operator the
-endpoint does not offer (`unsupported-operator`), a field it does not expose (`unknown-field`) and
-a value outside a field's domain (`invalid-operand`) are told apart. Each `Problem` carries a JSON
-Pointer at the offending clause.
+generated filter schema, then the one `$like` escape rule a schema cannot state, so that a
+misspelled operator (`malformed-query`), an operator the endpoint does not offer
+(`unsupported-operator`), a field it does not expose (`unknown-field`) and a value outside a
+field's domain (`invalid-operand`) are told apart. The clauses and nesting inside `$some` and
+`$every` count toward the limits like any other. Each `Problem` carries a JSON Pointer at the
+offending clause and what to write instead (§8): `acceptedOperators` for `unsupported-operator`,
+the operators accepted where the clause was written (on that path, or the logical operators, for
+a logical one); `queryableFields` for `unknown-field`, the record's fields, or, inside a
+quantifier, the members its elements hold, as written there; `accepted` for `invalid-operand`.
 
 ## Generate a resource's filter schema
 
@@ -76,8 +82,10 @@ interface PetRepository extends JpaRepository<Pet, String>, JpaSpecificationExec
 
 JpaBinding<Pet> pets = JpaBinding.builder(Pet.class)
         .fields("name", "status", "born", "shelter.*", "owner.name", "tags",
-                "vaccinations", "vaccinations.vaccine", "vaccinations.boosterDue")
+                "vaccinations")                       // and its elements' members, inside a quantifier
         .field("chip", "microchip")                   // a filter path stored under another attribute
+        .exclude("vaccinations.vetNotes")             // a member kept private (§3.5)
+        .absentWhenNull("born", "vaccinations.boosterDue")   // NULL is a member the record lacks (§4.2)
         .build();                                     // checked against the entity: a typo fails here
 
 JsonNode body = StrictJson.parse(requestBody);
@@ -88,9 +96,24 @@ Page<Pet> page = repository.findAll(spec, PageRequest.of(0, 20, Sort.by("name"))
 
 `compile` checks the filter against the binding and the entity's annotations, so a `Problem`
 (`unknown-field`, `unsupported-operator`, `invalid-operand`) comes from `compile`, not from inside
-the query. `Options.builder().profiles(Set.of("core", "strings")).pointerPrefix("/filter").build()`
-narrows the profiles; an operator outside them is `unsupported-operator`, never dropped. The
-compiler implements `core`, `strings`, `ranges` and `collections` in full.
+the query.
+
+**What a filter may name.** Exposing an array exposes its elements, members included (§3.5):
+with `vaccinations` listed, `{"vaccinations": {"$some": {"vaccine": "rabies"}}}` is accepted, at
+every depth of nested quantifiers. A member the entity's elements cannot hold is `unknown-field`,
+and so is an association out of an element (a back-reference to the record, say), unless it is
+listed (`vaccinations.pet.name`). In a document the compiler cannot know what the elements hold;
+the filter schema does, and `FilterValidator` checks it there. A member named beneath an index
+(`vaccinations[0].vaccine`) is a path of its own and is listed on its own. `.exclude(...)` keeps a
+path private where an entry ending in `.*` or an array would expose it: the path is
+`unknown-field`, and the array or object holding it declines `$some`, `$every`, `$hasAll`, `$eq`,
+`$ne`, `$in` and `$nin` (`unsupported-operator`), which would compare it, and keeps `$size`,
+`$exists` and `$isNull`. Without exclusions, an array exposes everything its elements hold. `Options.builder().profiles(Set.of("core", "strings")).pointerPrefix("/filter").build()`
+narrows the profiles; an operator outside them is `unsupported-operator`, never dropped, and the
+problem lists the operators accepted there as `acceptedOperators` (§8). The compiler implements
+`core`, `strings`, `ranges` and `collections`, in full wherever the storage can answer them: what a
+path cannot, such as `$exists` on a column that cannot tell absent from null (below), it declines
+there.
 
 **Typed attributes.** A path whose first key is a persistent attribute is read from the entity:
 basic attributes, embeddables and associations to one entity (left joins), lists with an
@@ -103,18 +126,20 @@ without one has an empty array. An operand of a class the attribute can never ho
 not one of an enum's constants and a date that is not a date are `invalid-operand` (§4.3).
 
 **Absent and null.** A record can lack a member or hold `null` in it (§4.2), and a column has one
-NULL for both, so each typed basic attribute says which one its NULL is, and `$exists` is answered
-from that:
+NULL for both. Answering `$exists` without knowing which one a NULL is would be approximating it,
+which §2.1 does not allow, so a typed attribute says which, or declines `$exists`:
 
 | Binding | NULL is | `$exists` | `$isNull: true` |
 | --- | --- | --- | --- |
-| (default) | null | TRUE wherever the path reaches | `IS NULL` |
+| (default) | null | declined: `unsupported-operator` | `IS NULL` |
 | `.absentWhenNull("vaccinations.boosterDue")` | absent | `IS NOT NULL` | never TRUE |
 | `.presence("microchip", "microchipRecorded")` | null when the `Boolean` beside it is true, absent otherwise | the flag | `IS NULL` where the flag is true |
 
-A path through an embeddable or an association that is null, or a position a list does not have,
-reaches nothing (§3.4): `$exists` is FALSE there and every comparison UNKNOWN. An element of a
-collection is always there. `binding.omitAbsent(json)` leaves absent members and flags out of an
+`absentWhenNull` takes basic attributes, embeddables and associations; `presence`, basic
+attributes. A path through an embeddable or an association that is null, or a position a list
+does not have, reaches nothing (§3.4): `$exists` is FALSE there and every comparison UNKNOWN. A
+collection is never null and always there, and so is an element of one, so `$exists` is answered
+on both. `binding.declinedOperators(path)` says what a path declines. `binding.omitAbsent(json)` leaves absent members and flags out of an
 entity as Jackson writes it, so that a response shows the record the filter was evaluated against;
 the starter's endpoint does this.
 
@@ -130,11 +155,13 @@ PostgreSQL: it refuses to run on another database (its string order is `COLLATE 
 §5.2's code point order, and its patterns are PostgreSQL's `LIKE`), and under
 `hibernate.criteria.value_handling_mode=inline`, which would write operands into the SQL.
 
-The conformance vectors of all four profiles pass through a document binding and a hybrid one.
+The conformance vectors of all four profiles pass through a document binding and a hybrid one,
+and through a document binding that lists only the arrays and none of their elements' members.
 A typed-only binding, with `absentWhenNull` on the members some records lack and a presence flag
 on `microchip` (null in two records, absent in a third), passes the rest, and rejects with the
 right problem the ones no typed attribute can hold: a field whose type differs between records,
-and structural equality of an embeddable or a collection (see `ConformanceTest`).
+and structural equality of an embeddable or a collection (see `ConformanceTest`). So does the same
+binding listing only the arrays.
 
 ## Spring Boot
 
@@ -163,10 +190,11 @@ openpredicate:
   resources:
     pets:
       entity: com.example.Pet
-      fields: [id, name, species, status, born, tags, shelter.*, vaccinations.*]
+      fields: [id, name, species, status, born, tags, shelter.*, vaccinations]
+      exclude: [vaccinations.vetNotes]        # kept private where vaccinations would expose it (§3.5)
       attributes:
         "[city]": shelter.city                # a filter path mapped to another attribute
-      absent-when-null: [vaccinations.boosterDue]   # NULL is a member the record lacks (§4.2)
+      absent-when-null: [species, born, vaccinations.boosterDue]   # NULL is a member the record lacks (§4.2)
       presence:
         "[microchip]": microchipRecorded      # a Boolean beside it says whether the member is there
       resource-schema: classpath:pet.schema.json
@@ -185,7 +213,8 @@ Page<PetView> search(@OpenPredicateFilter Specification<Pet> filter, Pageable pa
 
 or let the endpoint serve it. Either way the body is `{"filter": …}`, parsed strictly and validated
 before it is compiled, and a rejection is a 400 `application/problem+json` with the §8 condition's
-`type`, a `pointer` at the clause, and `queryableFields` or `accepted` where they help.
+`type`, a `pointer` at the clause, and `queryableFields`, `acceptedOperators` or `accepted` where
+they help.
 
 The endpoint, when a resource declares a path:
 
@@ -195,17 +224,27 @@ The endpoint, when a resource declares a path:
 | `GET /pets/capabilities` | the §2.2 capability document, with an `ETag`. A matching `If-None-Match` gets a 304 |
 | `GET /pets/filter-schema` | the generated filter schema |
 
-SPEC.md §2.2 makes the capability document optional, and says where one SHOULD be: at the
-collection's path with `/capabilities` appended. The collection is the endpoint path without a trailing `/search`. 0.1.0
-served both documents under the endpoint path, at `/pets/search/capabilities` and
-`/pets/search/filter-schema`. Those paths still answer, and will go before 1.0.
+SPEC.md §2.2 makes the capability document optional: a resource without one still answers every
+rejection with what to write instead (§8), and `GET /pets/capabilities` is then a 404. Where there
+is one, §2.2 says where it SHOULD be: at the collection's path with `/capabilities` appended. The
+collection is the endpoint path without a trailing `/search`. 0.1.0 served both documents under the
+endpoint path, at `/pets/search/capabilities` and `/pets/search/filter-schema`. Those paths still
+answer, and will go before 1.0.
+
+The filter schema and the capability document say what the resource schema allows; the binding
+may accept less. What it declines on a path it exposes (`$exists` on a column that cannot tell
+absent from null, what would compare a private member) is left out of that path in both, and a
+profile holding it is left out of `profiles`, which lists only what is implemented in full (§2.1).
+Declare `absent-when-null` or `presence` for each optional field to keep `core` there.
 
 It is cautious by default:
 - **Responses are projected.** Each record carries `id` and the first segment of each allowlisted
   path, and nothing else, so a field the binding keeps private isn't returned (`response-fields`
   overrides this). A member the binding stores as absent is left out, and a null shown as `null`.
 - **Sorting is allowlisted too.** Only fields that map to a single attribute can be sorted on;
-  sorting by any other attribute would leak its order one comparison at a time.
+  sorting by any other attribute would leak its order one comparison at a time. Any other is
+  `unknown-field` with `"parameter": "sort"`, since the parameter is not in the body a `pointer`
+  points into, and `queryableFields` listing the fields that can be sorted on.
 - **A missing filter is no restriction; `{"filter": {}}` is `malformed-query`,** as the grammar says.
 
 For full control over the binding, declare the resource as a bean instead:

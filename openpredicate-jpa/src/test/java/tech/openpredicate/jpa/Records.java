@@ -14,6 +14,11 @@ final class Records {
 
     /** Every key path in {@code node}, as a binding's fields name it (§3.2 form). */
     static Set<String> keyPaths(JsonNode node, String prefix) {
+        return keyPaths(node, prefix, true);
+    }
+
+    /** With {@code intoArrays} false, an array's path but none of its elements' members, which exposing it exposes (§3.5). */
+    static Set<String> keyPaths(JsonNode node, String prefix, boolean intoArrays) {
         Set<String> out = new LinkedHashSet<>();
         if (node.isObject()) {
             for (Map.Entry<String, JsonNode> member : node.properties()) {
@@ -23,20 +28,24 @@ final class Records {
                 }
                 String path = prefix.isEmpty() ? escaped : prefix + "." + escaped;
                 out.add(path);
-                out.addAll(keyPaths(member.getValue(), path));
+                out.addAll(keyPaths(member.getValue(), path, intoArrays));
             }
-        } else if (node.isArray()) {
+        } else if (node.isArray() && intoArrays) {
             for (JsonNode element : node) {
-                out.addAll(keyPaths(element, prefix));
+                out.addAll(keyPaths(element, prefix, true));
             }
         }
         return out;
     }
 
     static Set<String> keyPaths(JsonNode records) {
+        return keyPaths(records, true);
+    }
+
+    static Set<String> keyPaths(JsonNode records, boolean intoArrays) {
         Set<String> out = new LinkedHashSet<>();
         for (JsonNode record : records) {
-            out.addAll(keyPaths(record, ""));
+            out.addAll(keyPaths(record, "", intoArrays));
         }
         return out;
     }

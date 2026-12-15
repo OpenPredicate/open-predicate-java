@@ -15,17 +15,20 @@ import java.util.regex.Pattern;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Validates filters for one resource, in two stages, so that each rejection gets the right
+ * Validates filters for one resource, in four stages, so that each rejection gets the right
  * SPEC.md §8 condition.
  *
  * <ol>
  *   <li>The published grammar. Whatever fails it is {@code malformed-query}: a misspelled
  *       operator, a wrong shape. The generated schema cannot tell {@code $eqq} from an operator it
  *       does not offer, since both are a {@code $} member it does not allow.
- *   <li>The §7 limits, before any work proportional to the filter.
+ *   <li>The §7 limits, before any work proportional to the filter. The clauses inside
+ *       {@code $some} and {@code $every} count, and each nests a level deeper.
  *   <li>The resource's generated filter schema. A disallowed {@code $} member is
- *       {@code unsupported-operator}, any other disallowed member {@code unknown-field}, and
- *       anything else {@code invalid-operand}.
+ *       {@code unsupported-operator}, carrying the operators the schema accepts there as
+ *       {@code acceptedOperators}; any other disallowed member {@code unknown-field}, carrying the
+ *       paths accepted there as {@code queryableFields} (inside a quantifier, the members of its
+ *       elements); and anything else {@code invalid-operand}.
  *   <li>The one §5.5 rule a schema cannot state: a {@code \} in a {@code $like} pattern escapes
  *       only {@code %}, {@code _} or {@code \}.
  * </ol>
@@ -40,6 +43,7 @@ public final class FilterValidator {
 
     private final Schema grammar;
     private final Schema resource;
+    private final JsonNode filterSchema;
     private final Limits limits;
     private final List<String> profiles;
     private final List<String> fields;
@@ -50,6 +54,7 @@ public final class FilterValidator {
                 b -> b.schemaRegistryConfig(SchemaRegistryConfig.builder().formatAssertionsEnabled(true).build()));
         this.grammar = registry.getSchema(Grammar.shared());
         this.resource = builder.filterSchema == null ? null : registry.getSchema(builder.filterSchema);
+        this.filterSchema = builder.filterSchema;
         JsonNode capabilities = builder.capabilities;
         Limits base = Limits.DEFAULTS.with(capabilities == null ? null : capabilities.get("limits"));
         this.limits = builder.limits != null ? builder.limits : base;
@@ -59,11 +64,7 @@ public final class FilterValidator {
         }
         this.fields = new ArrayList<>();
         if (builder.filterSchema != null) {
-            for (String name : builder.filterSchema.path("properties").propertyNames()) {
-                if (!name.startsWith("$")) {
-                    fields.add(name);
-                }
-            }
+            fields.addAll(members(builder.filterSchema, false));
         }
         this.prefix = builder.pointerPrefix;
     }
@@ -134,12 +135,20 @@ public final class FilterValidator {
         if (rejected != null) {
             String name = rejected.getProperty();
             String where = at(append(path(rejected), name));
-            if (name.startsWith("$") && !name.startsWith("$$")) {
+            // The schema object that refused the member: a filter's, whose members are fields and
+            // logical operators, or a constraint's, whose members are operators.
+            JsonNode refusing = refusing(rejected);
+            if (isOperator(name)) {
+                boolean filter = refusing != null && !members(refusing, false).isEmpty();
                 String offered = profiles.isEmpty() ? "" : " This endpoint offers " + String.join(", ", profiles) + ".";
-                return new Problem(Condition.UNSUPPORTED_OPERATOR, name + " is not available on this field." + offered, where);
+                String detail = name + (filter ? " is not accepted in a filter here." : " is not available on this field.") + offered;
+                return refusing == null
+                        ? new Problem(Condition.UNSUPPORTED_OPERATOR, detail, where)
+                        : new Problem(Condition.UNSUPPORTED_OPERATOR, detail, where, Map.of("acceptedOperators", members(refusing, true)));
             }
+            // §8: inside a quantifier, the members its elements hold, as written there.
             return new Problem(Condition.UNKNOWN_FIELD, "\"" + name + "\" is not a queryable path.", where,
-                    Map.of("queryableFields", List.copyOf(fields)));
+                    Map.of("queryableFields", refusing == null ? List.copyOf(fields) : members(refusing, false)));
         }
         Error deepest = deepest(errors);
         List<Object> path = path(deepest);
@@ -192,6 +201,35 @@ public final class FilterValidator {
         return out;
     }
 
+    private static boolean isOperator(String name) {
+        return name.startsWith("$") && !name.startsWith("$$");
+    }
+
+    /** The operators ({@code operators}) or the field paths of a schema object's {@code properties}. */
+    private static List<String> members(JsonNode schema, boolean operators) {
+        List<String> out = new ArrayList<>();
+        for (String name : schema.path("properties").propertyNames()) {
+            if (isOperator(name) == operators) {
+                out.add(name);
+            }
+        }
+        return out;
+    }
+
+    /** The schema object whose {@code additionalProperties} refused a member, or null if it cannot be found. */
+    private JsonNode refusing(Error error) {
+        if (error.getSchemaLocation() == null || error.getSchemaLocation().getFragment() == null) {
+            return null;
+        }
+        NodePath fragment = error.getSchemaLocation().getFragment();
+        JsonNode node = filterSchema;
+        for (int i = 0; i < fragment.getNameCount() - 1 && node != null; i++) {
+            Object token = fragment.getElement(i);
+            node = token instanceof Integer index ? node.get(index) : node.get(token.toString());
+        }
+        return node != null && node.isObject() && node.has("properties") ? node : null;
+    }
+
     private static Error firstExtraMember(List<Error> errors) {
         for (Error e : errors) {
             if (e.getKeyword().equals("additionalProperties") && e.getProperty() != null) {
@@ -230,7 +268,11 @@ public final class FilterValidator {
         return Pointers.of(prefix, path);
     }
 
-    /** Nesting depth and clause count (§7). A clause is a field constraint or a logical operator. */
+    /**
+     * Nesting depth and clause count (§7). A clause is a field constraint or a logical operator.
+     * A {@code $some} or {@code $every} nests its condition a level deeper, and the clauses in it
+     * count like any other (§7): a filter's, or, over an array of scalars, the constraint itself.
+     */
     private static int[] measure(JsonNode node, int depth) {
         int deepest = depth;
         int clauses = 0;
@@ -250,9 +292,68 @@ public final class FilterValidator {
                     deepest = Math.max(deepest, m[0]);
                     clauses += m[1];
                 }
+                if (!isOperator(key)) {
+                    int[] m = quantified(member, depth);
+                    deepest = Math.max(deepest, m[0]);
+                    clauses += m[1];
+                }
             }
         }
         return new int[] {deepest, clauses};
+    }
+
+    /** The quantifiers in a constraint, through a field-level {@code $not}: how deep they go, and their clauses. */
+    private static int[] quantified(JsonNode constraint, int depth) {
+        int deepest = depth;
+        int clauses = 0;
+        if (constraint.isObject()) {
+            for (var entry : constraint.properties()) {
+                String op = entry.getKey();
+                JsonNode operand = entry.getValue();
+                int[] m;
+                if ((op.equals("$some") || op.equals("$every")) && operand.isObject()) {
+                    if (isFilter(operand)) {
+                        m = measure(operand, depth + 1);
+                    } else {
+                        m = quantified(operand, depth + 1);
+                        m = new int[] {Math.max(m[0], depth + 1), m[1] + 1}; // the element's constraint is a clause
+                    }
+                } else if (op.equals("$not")) {
+                    m = quantified(operand, depth);
+                } else {
+                    continue;
+                }
+                deepest = Math.max(deepest, m[0]);
+                clauses += m[1];
+            }
+        }
+        return new int[] {deepest, clauses};
+    }
+
+    /**
+     * §5.8: a quantifier's operand is a Filter if the first member that can only belong to one is
+     * a field path, {@code $and}, {@code $or} or {@code $nor}, looking through {@code $not}.
+     */
+    static boolean isFilter(JsonNode node) {
+        return Boolean.TRUE.equals(classify(node));
+    }
+
+    private static Boolean classify(JsonNode node) {
+        for (var entry : node.properties()) {
+            String key = entry.getKey();
+            if (!isOperator(key) || LOGICAL.contains(key)) {
+                return true;
+            }
+            if (key.equals("$not") && entry.getValue().isObject()) {
+                Boolean inner = classify(entry.getValue());
+                if (inner != null) {
+                    return inner;
+                }
+                continue;
+            }
+            return false;
+        }
+        return null;
     }
 
     private record Longest(int length, List<Object> path) {}
@@ -334,7 +435,11 @@ public final class FilterValidator {
             return this;
         }
 
-        /** The matching §2.2 capability document; its {@code limits} and {@code profiles} are used. */
+        /**
+         * The matching §2.2 capability document, which is optional; its {@code limits} and
+         * {@code profiles} are used. Without one, the §7 defaults apply, and a rejection still says
+         * what is accepted, from the filter schema.
+         */
         public Builder capabilities(JsonNode capabilities) {
             this.capabilities = capabilities;
             return this;

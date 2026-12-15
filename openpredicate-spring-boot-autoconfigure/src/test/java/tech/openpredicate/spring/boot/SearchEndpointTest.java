@@ -39,7 +39,9 @@ import tech.openpredicate.spring.boot.app.TestApplication;
     "openpredicate.resources.pets.entity=tech.openpredicate.spring.boot.app.Pet",
     "openpredicate.resources.pets.fields=id,name,species,status,born,weightKg,neutered,microchip,tags,shelter.*,vaccinations.*",
     "openpredicate.resources.pets.endpoint.path=/pets/search",
-    "openpredicate.resources.pets.absent-when-null=vaccinations.boosterDue",
+    // pet.schema.json has none of these null, so a NULL is a member the record does not have (§4.2).
+    "openpredicate.resources.pets.absent-when-null=species,born,weightKg,neutered,shelter,shelter.name,shelter.city,shelter.capacity,"
+            + "vaccinations.boosterDue",
     "openpredicate.resources.pets.presence[microchip]=microchipRecorded",
     "spring.jpa.hibernate.ddl-auto=create-drop",
 })
@@ -147,6 +149,13 @@ class SearchEndpointTest {
     void saysWhatWouldHaveBeenAccepted() throws Exception {
         search("{\"filter\": {\"status\": \"Available\"}}").andExpect(jsonPath("$.accepted", contains("available", "pending", "sold")));
         search("{\"filter\": {\"colour\": \"red\"}}").andExpect(jsonPath("$.queryableFields", hasItem("status")));
+        // §8: an unsupported-operator lists what is accepted where it was written.
+        search("{\"filter\": {\"name\": {\"$regex\": \"^A\"}}}")
+                .andExpect(jsonPath("$.acceptedOperators", hasItem("$like")))
+                .andExpect(jsonPath("$.acceptedOperators", not(hasItem("$regex"))));
+        // Inside a quantifier, what the elements hold.
+        search("{\"filter\": {\"vaccinations\": {\"$some\": {\"brand\": \"x\"}}}}")
+                .andExpect(jsonPath("$.queryableFields", contains("vaccine", "administeredAt", "boosterDue")));
     }
 
     @Test
@@ -171,9 +180,19 @@ class SearchEndpointTest {
 
     @Test
     void sortsOnlyByQueryableFields() throws Exception {
+        // The sort parameter is not in the body, so the problem names it rather than pointing into the body.
         search("{\"filter\": {\"status\": \"sold\"}}", "?sort=internalNotes")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.type").value("https://openpredicate.tech/problems/unknown-field"));
+                .andExpect(jsonPath("$.type").value("https://openpredicate.tech/problems/unknown-field"))
+                .andExpect(jsonPath("$.parameter").value("sort"))
+                .andExpect(jsonPath("$.pointer").doesNotExist())
+                .andExpect(jsonPath("$.queryableFields", hasItem("name")))
+                .andExpect(jsonPath("$.queryableFields", not(hasItem("internalNotes"))));
+        // A queryable field that is not a plain attribute is not sortable either, and is not listed as one.
+        search("{\"filter\": {\"status\": \"sold\"}}", "?sort=tags")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.queryableFields", not(hasItem("tags"))))
+                .andExpect(jsonPath("$.queryableFields", not(hasItem("shelter.*"))));
     }
 
     @Test

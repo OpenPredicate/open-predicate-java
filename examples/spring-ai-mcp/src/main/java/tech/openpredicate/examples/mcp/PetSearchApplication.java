@@ -49,7 +49,10 @@ public class PetSearchApplication {
                                 "microchip", "tags", "shelter.*", "vaccinations.*")
                         // §4.2: a pet with a null microchip has none; one without the member has none recorded.
                         .presence("microchip", "microchipRecorded")
-                        .absentWhenNull("vaccinations.boosterDue"))
+                        // pet.schema.json has none of these null, so a NULL is a member the record does not
+                        // have. A column that says neither declines $exists, which it could only guess at.
+                        .absentWhenNull("species", "born", "weightKg", "neutered", "shelter", "shelter.name", "shelter.city",
+                                "shelter.capacity", "vaccinations.boosterDue"))
                 .resourceSchema(read(petSchema), FilterSchemaOptions.builder()
                         .id("https://api.example.com/schemas/pet.filter.json")
                         .build())

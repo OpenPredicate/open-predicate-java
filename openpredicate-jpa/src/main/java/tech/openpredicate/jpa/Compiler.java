@@ -33,6 +33,14 @@ final class Compiler {
             "refs", Set.of("$field", "$literal"),
             "text", Set.of("$search"));
 
+    /** The logical operators of §4.1, in a filter, in the order §2.1 lists them. */
+    private static final List<String> LOGICAL = List.of("$and", "$or", "$nor", "$not");
+
+    /** The operators of a constraint, in the order §2.1 lists them, for {@code acceptedOperators} (§8). */
+    private static final List<String> FIELD = List.of("$eq", "$ne", "$in", "$nin", "$gt", "$gte", "$lt", "$lte", "$exists", "$isNull",
+            "$not", "$unknownAs", "$like", "$nlike", "$ilike", "$nilike", "$startsWith", "$endsWith", "$contains", "$regex", "$flags",
+            "$between", "$nbetween", "$type", "$some", "$every", "$hasAll", "$size", "$search");
+
     /** Every operator of the language, implemented or not. */
     private static final Set<String> LANGUAGE = new HashSet<>();
 
@@ -61,27 +69,70 @@ final class Compiler {
         return filter(filter, List.of(), null);
     }
 
-    /** A value a constraint applies to, and the path from the record to it. */
-    private record Acc(Object value, List<Object> segments) {}
+    /**
+     * A value a constraint applies to, and the path from the record to it. {@code itself} unless
+     * it is an element of the array at that path, or its length, which hold no member of it and
+     * so are not what the binding declines operators on.
+     */
+    private record Acc(Object value, List<Object> segments, boolean itself) {
+        Acc(Object value, List<Object> segments) {
+            this(value, segments, true);
+        }
+    }
 
     /** The length of a document array, for {@code $size}: a number that cannot be absent. */
     private record Length(Sql expr) {}
 
-    /** Inside a quantifier (§5.9): paths resolve against an element, and are named from the record. */
+    /**
+     * Inside a quantifier (§5.9): paths resolve against an element, and exposing the array exposes
+     * them (§3.5). {@code outer} is the array's path from the record, which is how the binding
+     * names a member that is excluded or listed.
+     */
     private record Scope(List<Object> outer, Doc doc, Typed.Plural plural) {}
 
     private String at(List<Object> path) {
         return Pointers.of(prefix, path);
     }
 
-    private void offered(String op, List<Object> path) {
+    /** {@code op}, written in a filter if {@code acc} is null, otherwise in a constraint on {@code acc}. */
+    private void offered(String op, List<Object> path, Acc acc) {
         if (!LANGUAGE.contains(op)) {
             throw new Problem(Condition.MALFORMED_QUERY, op + " is not an OpenPredicate operator.", at(path));
         }
         if (!operators.contains(op)) {
             throw new Problem(Condition.UNSUPPORTED_OPERATOR, op + " is not offered here. This endpoint offers "
-                    + String.join(", ", profiles) + ".", at(path));
+                    + String.join(", ", profiles) + ".", at(path), Map.of("acceptedOperators", accepted(acc, Set.of())));
         }
+    }
+
+    /**
+     * What the binding declines on the path (§2.1): {@code $exists} on a column whose NULL could be
+     * absent or null (§4.2), and what would compare a member it keeps private (§3.5).
+     */
+    private void declined(Acc acc, String op, List<Object> path) {
+        if (!acc.itself() || !binding.declined(acc.segments()).contains(op)) {
+            return;
+        }
+        String why = op.equals("$exists")
+                ? "its column stores an absent member and a null one alike, as NULL (§4.2)"
+                : "it holds a member this endpoint keeps private, which " + op + " would compare (§3.5)";
+        throw new Problem(Condition.UNSUPPORTED_OPERATOR, op + " is not available on this field: " + why + ".", at(path),
+                Map.of("acceptedOperators", accepted(acc, Set.of())));
+    }
+
+    /**
+     * The operators accepted where a clause was written (§8): the logical operators offered, in a
+     * filter, or those offered on the path, less what the binding declines there and {@code also}.
+     */
+    private List<String> accepted(Acc acc, Set<String> also) {
+        Set<String> declined = acc == null || !acc.itself() ? Set.of() : binding.declined(acc.segments());
+        List<String> out = new ArrayList<>();
+        for (String op : acc == null ? LOGICAL : FIELD) {
+            if (operators.contains(op) && !declined.contains(op) && !also.contains(op)) {
+                out.add(op);
+            }
+        }
+        return out;
     }
 
     // -- filters ----------------------------------------------------------------------------------
@@ -97,7 +148,7 @@ final class Compiler {
             JsonNode member = entry.getValue();
             List<Object> here = Paths.append(path, key);
             if (key.equals("$and") || key.equals("$or") || key.equals("$nor")) {
-                offered(key, here);
+                offered(key, here, null);
                 if (!member.isArray()) {
                     throw new Problem(Condition.MALFORMED_QUERY, key + " takes an array of filters.", at(here));
                 }
@@ -115,7 +166,7 @@ final class Compiler {
                     parts.add(Clause.not(Clause.or(inner)));
                 }
             } else if (key.equals("$not")) {
-                offered(key, here);
+                offered(key, here, null);
                 parts.add(Clause.not(filter(member, here, scope)));
             } else if (key.startsWith("$") && !key.startsWith("$$")) {
                 throw new Problem(Condition.MALFORMED_QUERY, key + " is not a logical operator.", at(here));
@@ -135,7 +186,7 @@ final class Compiler {
         }
         List<Object> outer = scope == null ? List.of() : scope.outer();
         List<Object> full = Paths.concat(outer, segments);
-        if (!binding.allows(full)) {
+        if (scope == null ? !binding.allows(full) : !binding.allowsMember(outer, segments)) {
             throw new Problem(Condition.UNKNOWN_FIELD, "\"" + key + "\" is not a queryable path.", at(path),
                     Map.of("queryableFields", queryableAt(outer)));
         }
@@ -164,14 +215,16 @@ final class Compiler {
 
     /**
      * The paths exposed where an unknown one was written (§8): the allowlist, or, inside a
-     * quantifier, the members of that array's elements as they are written there (§3.5).
+     * quantifier, the members of that array's elements as they are written there (§3.5): those
+     * the entity model says a typed collection's elements hold, and those listed under the array.
+     * In a document, only the listed ones are known.
      */
     private List<String> queryableAt(List<Object> outer) {
         if (outer.isEmpty()) {
             return List.copyOf(new TreeSet<>(binding.fields()));
         }
         String prefix = Paths.keyForm(outer) + ".";
-        TreeSet<String> members = new TreeSet<>();
+        TreeSet<String> members = new TreeSet<>(binding.members(outer));
         for (String field : binding.fields()) {
             if (field.startsWith(prefix) && !field.equals(prefix + "*")) {
                 members.add(field.substring(prefix.length()));
@@ -190,10 +243,16 @@ final class Compiler {
             List<Object> relative = a.segments().subList(c.segments().size(), a.segments().size());
             Model.Element element = plural.attr().element();
             try {
-                return Typed.resolve(element.managed(), element.basic(), relative, key, binding.absence(full));
+                Typed.Value value = Typed.resolve(element.managed(), element.basic(), relative, key, binding.absence(full));
+                if (value instanceof Typed.Nothing) {
+                    // A key into a scalar, or an index into an object: a member no element can hold (§3.5).
+                    throw new Problem(Condition.UNKNOWN_FIELD, "\"" + key + "\" is not a member an element of " + plural.what() + " can hold.",
+                            at(path), Map.of("queryableFields", queryableAt(scope.outer())));
+                }
+                return value;
             } catch (Typed.Unresolved unresolved) {
                 throw new Problem(Condition.UNKNOWN_FIELD, "\"" + key + "\" is not a queryable path: " + unresolved.getMessage() + ".",
-                        at(path), Map.of("queryableFields", List.copyOf(new TreeSet<>(binding.fields()))));
+                        at(path), Map.of("queryableFields", queryableAt(scope.outer())));
             }
         }
         throw new Problem(Condition.UNKNOWN_FIELD, "\"" + key + "\" is not stored in an element of " + plural.what() + ".", at(path));
@@ -203,13 +262,15 @@ final class Compiler {
 
     private Clause constraint(Acc acc, JsonNode node, List<Object> path, Scope scope) {
         if (!node.isObject()) {
+            declined(acc, "$eq", path); // §4.7: the shorthand is $eq
             return eq(acc, node, path); // §5.1: a bare scalar is $eq
         }
         List<Clause> parts = new ArrayList<>();
         for (Map.Entry<String, JsonNode> entry : node.properties()) {
             String op = entry.getKey();
             List<Object> here = Paths.append(path, op);
-            offered(op, here);
+            offered(op, here, acc);
+            declined(acc, op, here);
             if (!op.equals("$unknownAs")) {
                 parts.add(operator(acc, op, entry.getValue(), here, scope));
             }
@@ -254,7 +315,8 @@ final class Compiler {
                 }
                 Typed.Presence present = v instanceof Typed.Value value ? value.present() : null;
                 if (present == null) {
-                    // An element of an array, an array's length, a typed member always there.
+                    // An element of an array, an array's length, a collection: always there. A typed
+                    // member whose NULL could be either state was declined before it got here.
                     return exists ? Clause.TRUE : Clause.FALSE;
                 }
                 return Typed.exists(present, exists);
@@ -267,19 +329,19 @@ final class Compiler {
             case "$nlike":
             case "$ilike":
             case "$nilike": {
-                Clause matched = like(v, op, operand.asString(), op.equals("$ilike") || op.equals("$nilike"), path);
+                Clause matched = like(acc, op, operand.asString(), op.equals("$ilike") || op.equals("$nilike"), path);
                 return op.equals("$like") || op.equals("$ilike") ? matched : Clause.not(matched);
             }
             case "$startsWith":
             case "$endsWith":
             case "$contains":
-                return substring(v, op, operand.asString(), path);
+                return substring(acc, op, operand.asString(), path);
             case "$between":
             case "$nbetween": {
                 JsonNode lo = operand.get(0);
                 JsonNode hi = operand.get(1);
-                refs(lo, Paths.append(path, 0));
-                refs(hi, Paths.append(path, 1));
+                refs(acc, lo, Paths.append(path, 0));
+                refs(acc, hi, Paths.append(path, 1));
                 if (!classOf(lo).equals(classOf(hi))) {
                     return Clause.UNKNOWN; // §5.3: bounds of different types are UNKNOWN
                 }
@@ -333,11 +395,11 @@ final class Compiler {
     }
 
     /** §5.11 is not implemented: an operand that is a reference is refused, not compared as data. */
-    private void refs(JsonNode operand, List<Object> path) {
+    private void refs(Acc acc, JsonNode operand, List<Object> path) {
         if (operand.isObject()) {
             for (String member : List.of("$field", "$literal")) {
                 if (operand.has(member)) {
-                    offered(member, Paths.append(path, member));
+                    offered(member, Paths.append(path, member), acc);
                 }
             }
         }
@@ -372,7 +434,7 @@ final class Compiler {
 
     /** §5.1, §4.2, §4.3: absent is UNKNOWN; null is UNKNOWN unless the operand is null; a different type is FALSE. */
     private Clause eq(Acc acc, JsonNode operand, List<Object> path) {
-        refs(operand, path);
+        refs(acc, operand, path);
         Object v = acc.value();
         String klass = classOf(operand);
         if (v instanceof Typed.Nothing) {
@@ -438,7 +500,7 @@ final class Compiler {
 
     /** §5.2: two numbers or two strings, otherwise UNKNOWN. Strings by code point. */
     private Clause order(Acc acc, String op, JsonNode operand, List<Object> path) {
-        refs(operand, path);
+        refs(acc, operand, path);
         Object v = acc.value();
         String klass = classOf(operand);
         if (!klass.equals("number") && !klass.equals("string")) {
@@ -461,17 +523,22 @@ final class Compiler {
     // -- strings (§5.5, §5.6) ---------------------------------------------------------------------
 
     /** A string operator on a typed value: UNKNOWN for any other type, null and absent included (§4.3). */
-    private boolean typedString(Object v, String op, List<Object> path) {
-        if (v instanceof Typed.Basic basic && basic.type().klass().equals("string")) {
-            Typed.checkStrings(basic, op, at(path));
+    private boolean typedString(Acc acc, String op, List<Object> path) {
+        if (acc.value() instanceof Typed.Basic basic && basic.type().klass().equals("string")) {
+            if (basic.type().temporal()) {
+                throw new Problem(Condition.UNSUPPORTED_OPERATOR, op + " is not available on " + basic.what()
+                        + ", which is stored as a date, not as text.", at(path),
+                        Map.of("acceptedOperators", accepted(acc, PROFILES.get("strings"))));
+            }
             return true;
         }
         return false;
     }
 
-    private Clause like(Object v, String op, String pattern, boolean fold, List<Object> path) {
+    private Clause like(Acc acc, String op, String pattern, boolean fold, List<Object> path) {
+        Object v = acc.value();
         if (typed(v) || v instanceof Typed.Nothing) {
-            return typedString(v, op, path) ? Typed.like((Typed.Basic) v, pattern, fold, at(path)) : Clause.UNKNOWN;
+            return typedString(acc, op, path) ? Typed.like((Typed.Basic) v, pattern, fold, at(path)) : Clause.UNKNOWN;
         }
         // PostgreSQL's LIKE is case-sensitive, and its escape character is §5.5's \. ILIKE folds
         // case as the database's LC_CTYPE does.
@@ -481,9 +548,10 @@ final class Compiler {
     }
 
     /** Literal and case-sensitive; {@code %} and {@code _} mean nothing here. An empty operand is TRUE for any string. */
-    private Clause substring(Object v, String op, String text, List<Object> path) {
+    private Clause substring(Acc acc, String op, String text, List<Object> path) {
+        Object v = acc.value();
         if (typed(v) || v instanceof Typed.Nothing) {
-            return typedString(v, op, path) ? Typed.substring((Typed.Basic) v, op, text, at(path)) : Clause.UNKNOWN;
+            return typedString(acc, op, path) ? Typed.substring((Typed.Basic) v, op, text, at(path)) : Clause.UNKNOWN;
         }
         Doc doc = (Doc) v;
         if (text.isEmpty()) {
@@ -516,13 +584,13 @@ final class Compiler {
         Doc doc = (Doc) v;
         Sql body;
         if (op.equals("$size")) {
-            body = sql(constraint(new Acc(new Length(doc.length()), acc.segments()), operand, path, scope), path);
+            body = sql(constraint(new Acc(new Length(doc.length()), acc.segments(), false), operand, path, scope), path);
         } else if (op.equals("$hasAll")) {
             // Every member of the operand equals some element: set semantics, two-valued.
             List<Sql> members = new ArrayList<>();
             for (int n = 0; n < operand.size(); n++) {
                 String alias = alias();
-                Clause equal = eq(new Acc(doc.element(alias), acc.segments()), operand.get(n), Paths.append(path, n));
+                Clause equal = eq(new Acc(doc.element(alias), acc.segments(), false), operand.get(n), Paths.append(path, n));
                 members.add(Sql.of("EXISTS (SELECT 1 FROM ", doc.each(alias), " WHERE coalesce(", sql(equal, path), ", false))"));
             }
             body = members.isEmpty() ? Sql.text("true") : Sql.join(" AND ", members);
@@ -532,7 +600,7 @@ final class Compiler {
             Scope inner = new Scope(acc.segments(), element, null);
             Clause condition = operand.isObject() && isFilter(operand)
                     ? filter(operand, path, inner)
-                    : constraint(new Acc(element, acc.segments()), operand, path, inner);
+                    : constraint(new Acc(element, acc.segments(), false), operand, path, inner);
             // Two-valued over elements: only TRUE satisfies, so UNKNOWN never makes the quantifier UNKNOWN.
             Sql satisfied = Sql.of("coalesce(", sql(condition, path), ", false)");
             body = op.equals("$some")
@@ -545,10 +613,10 @@ final class Compiler {
     private Clause typedCollection(Acc acc, Typed.Plural plural, String op, JsonNode operand, List<Object> path) {
         if (!plural.direct()) {
             throw new Problem(Condition.UNSUPPORTED_OPERATOR, op + " is not available on a collection reached through a position in another.",
-                    at(path));
+                    at(path), Map.of("acceptedOperators", accepted(acc, PROFILES.get("collections"))));
         }
         if (op.equals("$size")) {
-            return constraint(new Acc(Typed.size(plural), acc.segments()), operand, path, null);
+            return constraint(new Acc(Typed.size(plural), acc.segments(), false), operand, path, null);
         }
         Object element = plural.attr().element().basic() != null
                 ? Typed.element(plural)
@@ -557,13 +625,13 @@ final class Compiler {
         if (op.equals("$hasAll")) {
             List<Clause> members = new ArrayList<>();
             for (int n = 0; n < operand.size(); n++) {
-                members.add(Typed.quantifier(plural, true, eq(new Acc(element, acc.segments()), operand.get(n), Paths.append(path, n))));
+                members.add(Typed.quantifier(plural, true, eq(new Acc(element, acc.segments(), false), operand.get(n), Paths.append(path, n))));
             }
             return members.isEmpty() ? Clause.TRUE : Clause.and(members);
         }
         Clause condition = operand.isObject() && isFilter(operand)
                 ? filter(operand, path, inner)
-                : constraint(new Acc(element, acc.segments()), operand, path, inner);
+                : constraint(new Acc(element, acc.segments(), false), operand, path, inner);
         return Typed.quantifier(plural, op.equals("$some"), condition);
     }
 

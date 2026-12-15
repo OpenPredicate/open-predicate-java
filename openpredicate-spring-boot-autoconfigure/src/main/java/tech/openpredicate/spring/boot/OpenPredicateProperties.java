@@ -15,10 +15,11 @@ import org.springframework.core.io.Resource;
  *   resources:
  *     pets:
  *       entity: com.example.Pet
- *       fields: [name, status, tags, shelter.*]
+ *       fields: [name, status, born, microchip, tags, shelter.*, vaccinations]   # vaccinations exposes its elements' members
+ *       exclude: [vaccinations.vetNotes]   # kept private: vaccinations then declines $some, $eq and the like
  *       attributes:
  *         "[city]": shelter.city        # a filter path mapped to another attribute
- *       absent-when-null: [vaccinations.boosterDue]   # NULL means the record has no such member
+ *       absent-when-null: [born, vaccinations.boosterDue]   # NULL means the record has no such member
  *       presence:
  *         "[microchip]": microchipRecorded            # a boolean beside it says whether it has one
  *       resource-schema: classpath:pet.schema.json   # generates the filter schema and capabilities
@@ -44,13 +45,27 @@ public class OpenPredicateProperties {
         /** The JPA entity the resource searches. */
         private Class<?> entity;
 
-        /** Filter paths that are entity attribute paths of the same name. A path ending in .* exposes a subtree. */
+        /**
+         * Filter paths that are entity attribute paths of the same name. A path ending in .* exposes a
+         * subtree. A collection exposes its elements' members inside a quantifier (§3.5): with
+         * vaccinations, a filter may write {"vaccinations": {"$some": {"vaccine": "rabies"}}}.
+         */
         private List<String> fields = new ArrayList<>();
+
+        /**
+         * Paths kept private where a field ending in .* or a collection would expose them (§3.5). An
+         * array or object holding one declines $some, $every, $hasAll, $eq, $ne, $in and $nin.
+         */
+        private List<String> exclude = new ArrayList<>();
 
         /** Filter paths mapped to differently named attribute paths. */
         private Map<String, String> attributes = new LinkedHashMap<>();
 
-        /** Basic attributes whose NULL means the record has no such member (§4.2). Otherwise NULL is null. */
+        /**
+         * Attributes (basic, embeddable or association) whose NULL means the record has no such member
+         * (§4.2). Otherwise NULL is null, and $exists is declined on the attribute, which cannot tell
+         * the two apart.
+         */
         private List<String> absentWhenNull = new ArrayList<>();
 
         /** Basic attributes mapped to a Boolean attribute beside them that is true when the record has the member (§4.2). */
@@ -91,6 +106,14 @@ public class OpenPredicateProperties {
 
         public void setFields(List<String> fields) {
             this.fields = fields;
+        }
+
+        public List<String> getExclude() {
+            return exclude;
+        }
+
+        public void setExclude(List<String> exclude) {
+            this.exclude = exclude;
         }
 
         public Map<String, String> getAttributes() {

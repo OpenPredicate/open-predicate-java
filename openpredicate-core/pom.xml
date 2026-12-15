@@ -10,7 +10,7 @@
 
   <artifactId>openpredicate-core</artifactId>
   <name>OpenPredicate core</name>
-  <description>Strict parsing, two-stage validation and §8 problems, with no framework dependency.</description>
+  <description>Strict parsing, validation in four stages and §8 problems, with no framework dependency.</description>
 
   <dependencies>
     <dependency>

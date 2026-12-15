@@ -34,7 +34,10 @@ import tools.jackson.databind.JsonNode;
  */
 public final class OpenPredicateSpecifications {
 
-    /** The profiles this compiler implements in full (§2.1). */
+    /**
+     * The profiles this compiler implements (§2.1): in full wherever the binding's storage can
+     * answer them. What it cannot, it declines on that path ({@link JpaBinding#declinedOperators(String)}).
+     */
     public static final Set<String> IMPLEMENTED_PROFILES =
             Collections.unmodifiableSet(new LinkedHashSet<>(List.of("core", "strings", "ranges", "collections")));
 

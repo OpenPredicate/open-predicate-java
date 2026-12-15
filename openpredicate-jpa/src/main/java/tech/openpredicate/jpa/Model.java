@@ -18,7 +18,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -67,6 +69,22 @@ final class Model {
         /** The attribute named {@code name}, or null. */
         Attr attribute(String name) {
             return attributes.computeIfAbsent(name, n -> Optional.ofNullable(read(type, n))).orElse(null);
+        }
+
+        /** The names of its persistent attributes that are fields; one that is only a property is not listed. */
+        List<String> names() {
+            List<String> out = new ArrayList<>();
+            for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+                if (c != type && !c.isAnnotationPresent(MappedSuperclass.class) && !c.isAnnotationPresent(Entity.class)) {
+                    continue;
+                }
+                for (Field field : c.getDeclaredFields()) {
+                    if (!field.isSynthetic() && !out.contains(field.getName()) && attribute(field.getName()) != null) {
+                        out.add(field.getName());
+                    }
+                }
+            }
+            return out;
         }
 
         @Override
