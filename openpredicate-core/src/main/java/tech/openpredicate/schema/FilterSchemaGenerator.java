@@ -50,6 +50,8 @@ public final class FilterSchemaGenerator {
      * whole (SPEC §3.5, §5.1). An array whose elements hold a private member is offered none of these.
      */
     private static final List<String> REACHES_ELEMENTS = List.of("$some", "$every", "$hasAll", "$eq", "$ne", "$in", "$nin");
+    /** The logical operators, which no path's {@code operators} can state (SPEC §2.2). */
+    private static final List<String> LOGICAL = List.of("$and", "$or", "$nor", "$not");
     /** SPEC §7's RECOMMENDED defaults, published through the capability document (§2.2). */
     private static final Map<String, Integer> DEFAULT_LIMITS = defaultLimits();
     /** Formats whose values are opaque tokens: substring matching on them is noise. */
@@ -365,9 +367,6 @@ public final class FilterSchemaGenerator {
                     throw new IllegalArgumentException("unknown profile \"" + p + "\"; the grammar defines " + String.join(", ", known));
                 }
             }
-            if (!profiles.contains("core")) {
-                throw new IllegalArgumentException("the \"core\" profile is mandatory (SPEC §2.1)");
-            }
             if (options.maxFilterDepth != null && options.maxFilterDepth < 1) {
                 throw new IllegalArgumentException("--max-filter-depth must be an integer of 1 or more, got " + options.maxFilterDepth);
             }
@@ -474,7 +473,7 @@ public final class FilterSchemaGenerator {
                 throw new IllegalArgumentException("the selection leaves no operators enabled");
             }
 
-            // SPEC §2.1: a profile other than core is implemented in full or not at all.
+            // SPEC §2.1: a profile, core included, is listed only when implemented in full.
             Set<String> requested = new LinkedHashSet<>();
             profiles.forEach(p -> requested.addAll(byProfile.get(p)));
             List<String> excluded = requested.stream().filter(op -> !enabled.contains(op)).toList();
@@ -484,9 +483,7 @@ public final class FilterSchemaGenerator {
                     continue;
                 }
                 String missing = byProfile.get(p).stream().filter(op -> !enabled.contains(op)).collect(Collectors.joining(", "));
-                warn(p.equals("core")
-                        ? "the \"core\" profile is incomplete (" + missing + " excluded). SPEC §2.1 requires core in full, so this endpoint is not a conforming implementation; the capability document will not claim core."
-                        : "profile \"" + p + "\" is not offered in full (" + missing + " excluded), so it is omitted from the capability document's profiles (SPEC §2.1).");
+                warn("profile \"" + p + "\" is not offered in full (" + missing + " excluded), so it is omitted from the capability document's profiles (SPEC §2.1).");
             }
             return new Selection(enabled, complete, excluded);
         }
@@ -1156,8 +1153,10 @@ public final class FilterSchemaGenerator {
 
             // Scalars keep the shorthand: {"status": "open"} is {"status": {"$eq": "open"}}.
             // The two forms are told apart by type, as the grammar's Constraint does
-            // (SPEC §4.7): an object is a constraint object, anything else the value.
-            if (field.kind.equals("scalar") && shorthand) {
+            // (SPEC §4.7): an object is a constraint object, anything else the value. The
+            // shorthand is $eq written without its operator, so a field that doesn't offer $eq
+            // doesn't offer it either (SPEC §2.1).
+            if (field.kind.equals("scalar") && shorthand && offered.contains("$eq")) {
                 ObjectNode either = NODES.objectNode();
                 either.putObject("if").put("type", "object");
                 either.set("then", ref("#/$defs/" + name));
@@ -1371,6 +1370,10 @@ public final class FilterSchemaGenerator {
                 capabilities.put("filterSchema", options.id);
             }
             capabilities.set("profiles", Js.strings(complete));
+            // SPEC §2.2: absent means all four, so it is written only when one is declined.
+            if (!enabled.containsAll(LOGICAL)) {
+                capabilities.set("logicalOperators", Js.strings(LOGICAL.stream().filter(enabled::contains).toList()));
+            }
             capabilities.set("fields", fields);
             capabilities.set("limits", limits);
             return capabilities;
