@@ -283,7 +283,33 @@ class FilterSchemaGeneratorTest {
     @Test
     void anUnknownProfileIsRefusedRatherThanSilentlyDropped() {
         assertTrue(assertThrows(IllegalArgumentException.class, () -> pet(with().profiles("core", "geo"))).getMessage().contains("unknown profile \"geo\""));
-        assertTrue(assertThrows(IllegalArgumentException.class, () -> pet(with().profiles("strings"))).getMessage().contains("\"core\" profile is mandatory"));
+    }
+
+    @Test
+    void coreIsOptionalLikeEveryOtherProfile() {
+        FilterSchemaGenerator.Result result = pet(with().profiles("strings"));
+        assertEquals(json("[\"strings\"]"), result.capabilities().get("profiles"));
+        assertEquals(json("[]"), result.capabilities().get("logicalOperators"));
+        assertFalse(result.schema().get("properties").has("$and"), "no logical operator is offered");
+        assertFalse(result.warnings().stream().anyMatch(m -> m.contains("conforming")), "declining core costs a claim, not conformance");
+    }
+
+    @Test
+    void aDroppedLogicalOperatorIsStatedInLogicalOperators() {
+        FilterSchemaGenerator.Result result = pet(with().dropOperators("$or", "$nor"));
+        assertEquals(json("[\"$and\", \"$not\"]"), result.capabilities().get("logicalOperators"));
+        assertFalse(result.schema().get("properties").has("$or"));
+        assertTrue(result.schema().get("properties").has("$and"));
+        assertFalse(pet(with()).capabilities().has("logicalOperators"), "absent means all four");
+    }
+
+    @Test
+    void aFieldWithoutEqHasNoShorthand() {
+        JsonNode schema = pet(with().dropOperators("$eq")).schema();
+        assertEquals(json("{\"$ref\": \"#/$defs/C_status\"}"), schema.get("properties").get("status"));
+        Schema check = Schemas.compile(schema);
+        assertFalse(accepts(check, "{\"status\": \"available\"}"), "the shorthand is $eq");
+        assertTrue(accepts(check, "{\"status\": {\"$ne\": \"available\"}}"));
     }
 
     @Test
@@ -432,7 +458,7 @@ class FilterSchemaGeneratorTest {
 
         FilterSchemaGenerator.Result noCore = pet(with().dropOperators("$exists"));
         assertFalse(FilterSchemaGenerator.toJson(noCore.capabilities().get("profiles")).contains("\"core\""));
-        assertTrue(noCore.warnings().stream().anyMatch(m -> m.contains("not a conforming implementation")));
+        assertTrue(noCore.warnings().stream().anyMatch(m -> m.contains("profile \"core\" is not offered in full ($exists excluded)")));
     }
 
     @Test
