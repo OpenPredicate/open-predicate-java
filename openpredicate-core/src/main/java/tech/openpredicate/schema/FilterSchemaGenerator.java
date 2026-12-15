@@ -45,6 +45,11 @@ public final class FilterSchemaGenerator {
 
     private static final JsonNode GRAMMAR = Grammar.schema();
     private static final List<String> DEFAULT_PROFILES = List.of("core", "strings", "ranges", "collections");
+    /**
+     * What reaches into an array's elements: the quantifiers, and an equality that compares them
+     * whole (SPEC §3.5, §5.1). An array whose elements hold a private member is offered none of these.
+     */
+    private static final List<String> REACHES_ELEMENTS = List.of("$some", "$every", "$hasAll", "$eq", "$ne", "$in", "$nin");
     /** SPEC §7's RECOMMENDED defaults, published through the capability document (§2.2). */
     private static final Map<String, Integer> DEFAULT_LIMITS = defaultLimits();
     /** Formats whose values are opaque tokens: substring matching on them is noise. */
@@ -307,9 +312,9 @@ public final class FilterSchemaGenerator {
         String constraintDef;
         ObjectNode elementTarget;
         boolean elementTried;
-        /** The element's own fields (SPEC §3.5), and whether they expose every member it holds. */
-        List<Field> elementFields;
+        /** Whether the element's fields describe every member it holds, and whether one is private (SPEC §3.5). */
         boolean elementComplete;
+        boolean elementPrivate;
         List<String> operators;
 
         Field(String path, JsonNode schema, Info info, boolean present, JsonNode ext, String kind) {
@@ -611,7 +616,11 @@ public final class FilterSchemaGenerator {
             return out;
         }
 
-        /** {@code hidden[0]} is set when a member is left unexposed, which rules out equality over the whole. */
+        /**
+         * {@code hidden[0]} is set when a member is left undescribed, which rules out equality over the
+         * whole; {@code hidden[1]} when it is private (marked or excluded), which rules out everything
+         * that reaches an array's elements (SPEC §3.5).
+         */
         private void walk(List<Field> out, JsonNode schemaNode, String prefix, boolean alwaysPresent, int depth, Set<String> trail,
                 boolean[] hidden) {
             JsonNode schema = flatten(schemaNode, trail);
@@ -642,12 +651,14 @@ public final class FilterSchemaGenerator {
                 }
                 if (isFalse(ext) || isFalse(get(ext, "queryable"))) {
                     hidden[0] = true;
+                    hidden[1] = true;
                     continue;
                 }
 
                 String path = prefix + escapeKey(name);
                 if (exclude.stream().anyMatch(rx -> rx.matcher(path).matches())) {
                     hidden[0] = true;
+                    hidden[1] = true;
                     continue;
                 }
 
@@ -1063,8 +1074,8 @@ public final class FilterSchemaGenerator {
             }
 
             // An equality whose operand is an object or an array of objects compares every member, so
-            // it is offered only where every member is exposed: through the quantifiers, for an
-            // array's elements (SPEC §3.5). None is offered on an object field.
+            // it is offered only where every member is described: through the quantifiers, for an
+            // array's elements. None is offered on an object field.
             boolean structural = field.kind.equals("object")
                     || (field.kind.equals("array") && field.itemInfo != null && field.itemInfo.kind.equals("object"));
             if (structural && !(field.kind.equals("array") && field.elementComplete)) {
@@ -1076,6 +1087,14 @@ public final class FilterSchemaGenerator {
                         defs.remove(def);
                     }
                 }
+            }
+            // Exposing an array exposes its elements' members (SPEC §3.5). Where one of them is
+            // private, the array keeps only what reveals none of them: $size, $exists, $isNull.
+            if (field.elementPrivate) {
+                for (String op : REACHES_ELEMENTS) {
+                    props.remove(op);
+                }
+                warn("\"" + field.path + "\": its elements hold a private member, so only $size, $exists and $isNull are offered (SPEC §3.5).");
             }
             // A dependency that did not survive takes its dependent with it ($flags without $regex).
             JsonNode dependent = get(constraintObject(), "dependentRequired");
@@ -1180,13 +1199,22 @@ public final class FilterSchemaGenerator {
                 }
                 String name = defName(prefix + "F_", field.path + "_elem");
                 Emission emission = new Emission();
+                Set<String> defsBefore = new LinkedHashSet<>(defs.propertyNames());
                 ObjectNode filter = emitFilter(field.items, name, field.depth + 1,
                         field.trail != null ? field.trail : new LinkedHashSet<>(), "#/$defs/" + name, emission);
+                field.elementPrivate = emission.privateMember;
+                if (field.elementPrivate) {
+                    // Nothing may reach into these elements, so their filter is not offered at all.
+                    for (String def : new ArrayList<>(defs.propertyNames())) {
+                        if (!defsBefore.contains(def)) {
+                            defs.remove(def);
+                        }
+                    }
+                    return null;
+                }
                 if (filter == null) {
                     return null;
                 }
-                // The element's members are fields of their own (SPEC §3.5), published under the array's path.
-                field.elementFields = emission.emitted;
                 field.elementComplete = emission.complete;
                 return ref("#/$defs/" + name);
             }
@@ -1208,10 +1236,10 @@ public final class FilterSchemaGenerator {
          * Emits a Filter over one object schema: logical operators plus one property per queryable
          * path, under {@code additionalProperties: false}.
          */
-        /** What one filter level emitted, and whether every member of its object is exposed. */
+        /** Whether every member of one filter level's object is described, and whether one is private. */
         static final class Emission {
-            List<Field> emitted = List.of();
             boolean complete;
+            boolean privateMember;
         }
 
         ObjectNode emitFilter(JsonNode node, String name, int depth, Set<String> trail, String selfRef, Emission emission) {
@@ -1219,8 +1247,9 @@ public final class FilterSchemaGenerator {
             if (!isRoot) {
                 reserved.add(name);
             }
-            boolean[] hidden = {false};
+            boolean[] hidden = {false, false};
             List<Field> fields = collectFields(node, depth, trail, hidden);
+            emission.privateMember = hidden[1];
             if (fields.isEmpty()) {
                 warn("no queryable fields found" + (isRoot ? "" : " for " + name) + ".");
                 return null;
@@ -1243,8 +1272,10 @@ public final class FilterSchemaGenerator {
                 if (field.kind.equals("array") && (field.itemInfo == null || !field.itemInfo.kind.equals("scalar")) && !field.elementComplete) {
                     complete = false;
                 }
+                if (field.elementPrivate) {
+                    emission.privateMember = true;
+                }
             }
-            emission.emitted = emitted;
             emission.complete = complete;
             if (emitted.isEmpty()) {
                 // Logical operators over no field predicates have no base case.
@@ -1330,7 +1361,7 @@ public final class FilterSchemaGenerator {
 
         ObjectNode buildCapabilities(FilterSchemaOptions options) {
             ObjectNode fields = NODES.objectNode();
-            addCapabilities(fields, rootFields, null);
+            addCapabilities(fields, rootFields);
             ObjectNode capabilities = NODES.objectNode();
             JsonNode language = get(grammar, "$id");
             if (language != null) {
@@ -1346,13 +1377,12 @@ public final class FilterSchemaGenerator {
         }
 
         /**
-         * One entry per field, each array's element members after it, named by the array's path, a
-         * dot and their path within the element, with {@code within} saying where to write them
-         * (SPEC §2.2, §3.5).
+         * One entry per record path. An array's element members are exposed with it (SPEC §3.5), and
+         * the filter schema already describes them inside $some and $every.
          */
-        private void addCapabilities(ObjectNode fields, List<Field> list, String within) {
+        private void addCapabilities(ObjectNode fields, List<Field> list) {
             for (Field field : list) {
-                String name = within == null ? field.path : within + "." + field.path;
+                String name = field.path;
                 ObjectNode entry = NODES.objectNode();
                 entry.set("operators", Js.strings(field.operators));
                 List<JsonNode> types = field.info.types;
@@ -1380,13 +1410,7 @@ public final class FilterSchemaGenerator {
                 if (field.info.nullable) {
                     entry.put("nullable", true);
                 }
-                if (within != null) {
-                    entry.put("within", within);
-                }
                 fields.set(name, entry);
-                if (field.elementFields != null) {
-                    addCapabilities(fields, field.elementFields, name);
-                }
             }
         }
     }

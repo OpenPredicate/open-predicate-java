@@ -92,19 +92,9 @@ class FilterSchemaGeneratorTest {
         return schema.get("$defs").get(ref.stringValue().replace("#/$defs/", ""));
     }
 
-    /**
-     * The constraint object a capability document's entry describes: a record path's, or, for an
-     * entry {@code within} an array, the member's inside that array's element filter (SPEC §3.5).
-     */
+    /** The constraint object a capability document's entry describes. */
     static JsonNode constraintFor(JsonNode schema, JsonNode capabilities, String name) {
-        JsonNode within = capabilities.get("fields").get(name).get("within");
-        if (within == null) {
-            return constraintOf(schema, name);
-        }
-        JsonNode array = constraintFor(schema, capabilities, within.stringValue());
-        JsonNode quantifier = array.get("properties").has("$some") ? array.get("properties").get("$some") : array.get("properties").get("$every");
-        JsonNode element = deref(schema, quantifier);
-        return deref(schema, element.get("properties").get(name.substring(within.stringValue().length() + 1)));
+        return constraintOf(schema, name);
     }
 
     static List<String> operators(JsonNode constraint) {
@@ -341,13 +331,9 @@ class FilterSchemaGeneratorTest {
     @Test
     void theCapabilityDocumentDescribesExactlyTheGeneratedFieldSet() {
         JsonNode capabilities = GENERATED.capabilities();
-        List<String> atTheRecord = capabilities.get("fields").properties().stream()
-                .filter(e -> !e.getValue().has("within")).map(Map.Entry::getKey).toList();
+        List<String> atTheRecord = capabilities.get("fields").properties().stream().map(Map.Entry::getKey).toList();
+        // Only the record's paths: vaccinations' element members are exposed with it (SPEC §3.5).
         assertEquals(sorted(fieldPaths(GENERATED.schema())), sorted(atTheRecord));
-        // The element members of vaccinations follow it, each within it (SPEC §3.5).
-        assertEquals(List.of("vaccinations.vaccine", "vaccinations.administeredAt", "vaccinations.boosterDue"),
-                capabilities.get("fields").properties().stream()
-                        .filter(e -> e.getValue().has("within")).map(Map.Entry::getKey).toList());
         assertEquals(GRAMMAR.get("$id"), capabilities.get("queryLanguage"));
         assertEquals(json("[\"available\", \"pending\", \"sold\"]"), capabilities.get("fields").get("status").get("values"));
         assertTrue(capabilities.get("fields").get("microchip").get("nullable").booleanValue());
