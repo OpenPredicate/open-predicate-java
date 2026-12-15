@@ -3,7 +3,7 @@
 [OpenPredicate](https://openpredicate.tech) for Java and Spring: validate a filter, and compile it to
 a Spring Data JPA `Specification<T>` with every operand bound as a parameter.
 
-**Status: 0.1.0, on Maven Central**, implementing grammar `0.4.0`. `main` implements `0.8.0`, which accepts the same filters. The specification is the
+**Status: 0.2.0, on Maven Central**, implementing grammar `0.8.0` for specification 0.8.0. 0.1.0 implements `0.4.0`, which accepts the same filters. The specification is the
 authority: where this library and SPEC.md disagree, SPEC.md is right, and the disagreement is a bug
 here.
 
@@ -169,14 +169,14 @@ binding listing only the arrays.
 <dependency>
   <groupId>tech.openpredicate</groupId>
   <artifactId>openpredicate-spring-boot-starter</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
 or, with Gradle:
 
 ```kotlin
-implementation("tech.openpredicate:openpredicate-spring-boot-starter:0.1.0")
+implementation("tech.openpredicate:openpredicate-spring-boot-starter:0.2.0")
 ```
 
 Without Spring Boot, depend on `openpredicate-jpa`, or on `openpredicate-core` alone for parsing
